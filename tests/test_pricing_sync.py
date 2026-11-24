@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+"""S3 客户端建议价同步：拉取 → 缓存 → 供方页可见；失败保留旧缓存。"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from djb_node import facts
+from djb_node.errors import UsageError
+from djb_node.pricing_sync import PricingSyncClient, pricing_sync_enabled
+
+
+class _Store:
+    def __init__(self):
+        self.kv = {}
+
+    def get_kv(self, key, default=None):
+        return self.kv.get(key, default)
+
+    def set_kv(self, key, value):
+        self.kv[key] = value
+
+
+class _Credentials:
+    def __init__(self, key="ck_test"):
+        self._key = key
+
+    def client_key(self):
+        return self._key
+
+
+class _Api:
+    def __init__(self, payload=None, error=None):
+        self.payload = payload
+        self.error = error
+        self.calls = 0
+
+    def pricing_suggested(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.payload
+
+
+def _client(api, store=None, key="ck_test"):
+    return PricingSyncClient(store or _Store(), SimpleNamespace(gateway_url="http://x"),
+                             _Credentials(key), api=api)
+
+
+def test_pricing_sync_flag_is_registered_and_default_off():
+    spec = facts.FEATURE_FLAGS[facts.PRICING_SYNC_FLAG]
+    assert spec["default"] is False
+    for field in facts.FLAG_REQUIRED_FIELDS:
+        assert spec.get(field) not in (None, ""), field
+    assert pricing_sync_enabled({}) is False
+
+
+def test_sync_caches_source_and_models():
+    store = _Store()
+    api = _Api({"source": "market_min", "fallback_from": None,
+                "models": [{"model": "gpt-x", "price_min_minor": 10,
+                            "price_max_minor": 50}]})
+    outcome = _client(api, store).sync()
+    assert outcome["state"] == "ok" and outcome["models"] == 1
+    assert store.kv[facts.PRICING_SYNC_KV]["source"] == "market_min"
+    assert store.kv[facts.PRICING_SYNC_MODELS_KV]["models"][0]["model"] == "gpt-x"
+
+
+def test_sync_404_writes_empty_not_stale_prices():
+    store = _Store()
+    error = UsageError("尚无已发布建议价", code=40401,
+                       details={"status": 404}, reason="no_published_book")
+    outcome = _client(_Api(error=error), store).sync()
+    assert outcome["state"] == "empty"
+    assert store.kv[facts.PRICING_SYNC_KV]["state"] == "empty"
+    assert store.kv[facts.PRICING_SYNC_MODELS_KV]["models"] == []
+
+
+def test_sync_without_client_key_does_not_call_cloud():
+    api = _Api({})
+    outcome = _client(api, key="").sync()
+    assert outcome["state"] == "skipped" and outcome["reason"] == "no_client_key"
+    assert api.calls == 0
+
+
+def test_suggested_text_is_rendered_from_minor_units():
+    from djb_node.desktop.views import _suggested_price_text
+    assert _suggested_price_text({"price_min_minor": 10, "price_max_minor": 50}) \
+        == "0.10–0.50 元/百万"
+    assert _suggested_price_text(None) == "—"
+    assert _suggested_price_text({"price_min_minor": 0, "price_max_minor": 50}) == "—"

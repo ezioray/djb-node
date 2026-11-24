@@ -40,6 +40,7 @@ from .httpclient import HttpClient
 from .limits import Decision, Limiter, YieldDetector, YieldResult
 from .logging_setup import event, setup_logging
 from .model_sync import ModelSyncClient, model_sync_enabled, verifier_from_env
+from .pricing_sync import PricingSyncClient, pricing_sync_enabled
 from .notifications import NotificationStore, notifications_enabled
 from .outbox import ReceiptFactory, SealedReceiptBuffer
 from .probe import periodic_interval_s
@@ -301,6 +302,10 @@ class Daemon:
         self._quotes_period_s = facts.QUOTES_PERIOD_DEFAULT_S
         self._last_quotes: dict[str, Any] = {}
         self._quotes_error_logged = ""
+        # S3 客户端建议价同步（默认关闭：关闭时不建线程、不发请求；缓存只读保留）
+        self._pricing_sync: PricingSyncClient | None = None
+        self._pricing_sync_thread: threading.Thread | None = None
+        self._pricing_sync_stop: threading.Event | None = None
         # 运行态
         self._user_paused = bool(self.store.get_kv("user_paused", False))
         self._consecutive_failures = 0
@@ -406,6 +411,7 @@ class Daemon:
         self._start_model_sync()
         self._start_notifications()
         self._start_quotes()
+        self._start_pricing_sync()
         if self._user_paused:
             self._transition_pause("user_paused")
         return self.status()
@@ -500,6 +506,7 @@ class Daemon:
         self._start_model_sync()
         self._start_notifications()
         self._start_quotes()
+        self._start_pricing_sync()
         if self._user_paused:
             self._transition_pause("user_paused")
         return self.status()
@@ -721,6 +728,7 @@ class Daemon:
         self._stop_model_sync()
         self._stop_notifications()
         self._stop_quotes()
+        self._stop_pricing_sync()
         try:
             self.server.shutdown()
         except Exception:                                  # pragma: no cover - 防御
@@ -769,7 +777,8 @@ class Daemon:
         thread = {"channel": self._channel_thread,
                   "model_sync": self._model_sync_thread,
                   "notifications": self._notifications_thread,
-                  "quotes": self._quotes_thread}.get(name)
+                  "quotes": self._quotes_thread,
+                  "pricing_sync": self._pricing_sync_thread}.get(name)
         return bool(thread is not None and thread.is_alive())
 
     def _apply_subsystem_toggles(self, fresh: ClientConfig) -> list[str]:
@@ -784,7 +793,10 @@ class Daemon:
                 ("notifications", notifications_enabled, self._start_notifications,
                  self._stop_notifications),
                 # 报价发布（CR-20261106-OFFICIAL-SUPPLY-01）：开关热切换，不碰在途请求
-                ("quotes", quotes_enabled, self._start_quotes, self._stop_quotes))
+                ("quotes", quotes_enabled, self._start_quotes, self._stop_quotes),
+                # S3 建议价同步：开关热切换，失败只保留旧缓存
+                ("pricing_sync", pricing_sync_enabled,
+                 self._start_pricing_sync, self._stop_pricing_sync))
         was = self.config
         for name, enabled, starter, stopper in plan:
             before, after = bool(enabled(was)), bool(enabled(fresh))
@@ -1238,6 +1250,46 @@ class Daemon:
         if thread is not None:
             event("quotes.thread_joined", alive=thread.is_alive())
         self._quotes_thread = None
+
+    # ─────────────────────────────────────────────────────── S3 建议价同步
+    def _start_pricing_sync(self) -> None:
+        if not pricing_sync_enabled(self.config):
+            return
+        thread = getattr(self, "_pricing_sync_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+        self._pricing_sync_stop = threading.Event()
+        self._pricing_sync = PricingSyncClient(self.store, self.config, self.credentials,
+                                               now=self._now)
+        self._pricing_sync_thread = threading.Thread(
+            target=self._pricing_sync_runner, name="djb-pricing-sync", daemon=True)
+        self._pricing_sync_thread.start()
+        event("pricing.sync.thread_started")
+
+    def _pricing_sync_runner(self) -> None:
+        client = getattr(self, "_pricing_sync", None)
+        if client is None:
+            return
+        client.run_forever()
+
+    def _stop_pricing_sync(self) -> None:
+        client = getattr(self, "_pricing_sync", None)
+        if client is not None:
+            client.stop()
+        thread = getattr(self, "_pricing_sync_thread", None)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=facts.PRICING_SYNC_STOP_JOIN_S)
+        if thread is not None:
+            event("pricing.sync.thread_joined", alive=thread.is_alive())
+        self._pricing_sync_thread = None
+
+    def _pricing_sync_status(self) -> dict[str, Any]:
+        thread = getattr(self, "_pricing_sync_thread", None)
+        running = bool(thread is not None and thread.is_alive())
+        client = getattr(self, "_pricing_sync", None)
+        if client is not None:
+            return {"running": running, **client.status()}
+        return {"running": running, "last": {"state": "disabled"}}
 
     def _quotes_status(self) -> dict[str, Any]:
         """status / 诊断用：开关 / 线程 / 周期 / 上一轮计数（不含价格明细）。"""
@@ -2113,6 +2165,7 @@ class Daemon:
             "channel": self._channel_status(),
             # M18b 模型/tokenizer 同步（默认关闭；关闭时 running 恒为 False）
             "model_sync": self._model_sync_status(),
+            "pricing_sync": self._pricing_sync_status(),
             # C16 消息中心（默认关闭；只暴露未读/同步/队列计数）
             "notifications": self._notifications_status(),
             # CR-20261106-OFFICIAL-SUPPLY-01 报价发布（默认关闭；只暴露计数，不含价格）

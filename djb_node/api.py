@@ -268,6 +268,18 @@ class NodeApi:
             raise NetworkError("模型目录响应不是 JSON 对象（契约不匹配）", code=50001)
         return payload
 
+    def pricing_suggested(self) -> dict[str, Any]:
+        """S3：`GET /api/v1/node/pricing/suggested`（414 同形；source/fallback_from 也在内）。
+
+        只读；404（尚无已发布建议价）由调用方转成“空缓存”，不当作网络错误。
+        """
+        response = self._call("GET", facts.PRICING_SYNC_PATH,
+                              timeout=float(facts.PRICING_SYNC_TIMEOUT_S))
+        body = response.json()
+        if not isinstance(body, dict) or not isinstance(body.get("models"), list):
+            raise NetworkError("建议价响应缺少 models[]（契约不匹配）", code=50001)
+        return body
+
     def submit_model_sync_state(self, payload: dict[str, Any]) -> dict[str, Any]:
         """POST /api/v1/node/model-sync/state 上报应用状态（只版本/漂移/错误类）。
 

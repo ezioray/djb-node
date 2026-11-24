@@ -1230,20 +1230,29 @@ class LocalDataSource:
         return block
 
     def _pricing_source(self) -> Mapping[str, Any]:
-        """``GET /node/pricing/suggested`` 的 ``source`` / ``fallback_from``（可选）。
+        """``GET /node/pricing/suggested`` 的来源 + 逐模型建议价（只读本机缓存）。
 
-        云端（P7）还没出数 → 返回 ``{"state": "pending", "text": "待云端开通"}``。
-        这里**不发请求**：报价建议价由 daemon 侧取，桌面只读本机已存的那份。
+        S3 起 daemon 会把云端 payload 落到 ``rc14/suggested_prices``；桌面**不发请求**。
+        没缓存 = pending（待云端开通）；缓存 state=empty = 云端暂无已发布建议价。
         """
         try:
-            cached = self._store().get_kv("rc14/pricing_source")
+            store = self._store()
+            cached = store.get_kv("rc14/pricing_source")
+            prices = store.get_kv("rc14/suggested_prices")
         except Exception:
-            cached = None
+            cached, prices = None, None
+        models = []
+        if isinstance(prices, Mapping) and isinstance(prices.get("models"), list):
+            models = [row for row in prices["models"] if isinstance(row, Mapping)]
         if isinstance(cached, Mapping) and cached.get("source"):
-            return {"state": "ok", "source": str(cached.get("source")),
-                    "fallback_from": cached.get("fallback_from"),
-                    "expires_at": cached.get("expires_at")}
-        return {"state": "pending", "text": "待云端开通"}
+            state = str(cached.get("state") or "ok")
+            result = {"state": state, "source": str(cached.get("source")),
+                      "fallback_from": cached.get("fallback_from"),
+                      "expires_at": cached.get("expires_at"), "models": models}
+            if state == "empty":
+                result["text"] = "云端暂无已发布建议价"
+            return result
+        return {"state": "pending", "text": "待云端开通", "models": []}
 
     def bids_store(self) -> Any:
         """底价账本用的 store（给 controller 的 ``BidBook``；坏库让调用方自己降级）。"""

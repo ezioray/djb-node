@@ -943,6 +943,24 @@ FEATURE_FLAGS["client.model_sync.enabled"] = {
     "description": "客户端模型/tokenizer 同步（M18b）：拉签名 bundle、校验后热应用，默认关闭",
 }
 MODEL_SYNC_FLAG = "client.model_sync.enabled"
+
+# ─────────────────────────────────────────────────────────── S3 客户端建议价同步
+# 口径：供方接入页要显示“云端建议价/来源”，由 daemon 拉取 414 同形 payload 并缓存到本机；
+# 桌面只读本机缓存（不发网络）。失败保留旧缓存，不影响接单。
+FEATURE_FLAGS["client.pricing_sync.enabled"] = {
+    "default": False,
+    "owner": "client-seat",
+    "expire_at": "2027-06-30",
+    "rollback_rule": "关闭后停拉取、保留本机已缓存建议价（不清 kv）",
+    "description": "客户端建议价同步（S3）：拉 node/pricing/suggested，缓存来源与逐模型建议价",
+}
+PRICING_SYNC_FLAG = "client.pricing_sync.enabled"
+PRICING_SYNC_PATH = "/api/v1/node/pricing/suggested"
+PRICING_SYNC_KV = "rc14/pricing_source"
+PRICING_SYNC_MODELS_KV = "rc14/suggested_prices"
+PRICING_SYNC_INTERVAL_S = 10 * 60
+PRICING_SYNC_TIMEOUT_S = 15
+PRICING_SYNC_STOP_JOIN_S = 5
 MODEL_CATALOG_PATH = "/api/v1/node/model-catalog"
 MODEL_SYNC_STATE_PATH = "/api/v1/node/model-sync/state"
 MODEL_SYNC_FILE = "model_sync.json"

@@ -1747,15 +1747,32 @@ REPORT_SKIP_TEXT = {
 }
 
 
+def _suggested_price_text(row: Mapping[str, Any] | None) -> str:
+    """云端建议价（minor/1M）→ 人读区间；缺一行就「—」，不补 0。"""
+    if not isinstance(row, Mapping):
+        return "—"
+    low, high = row.get("price_min_minor"), row.get("price_max_minor")
+    if isinstance(low, bool) or isinstance(high, bool):
+        return "—"
+    if isinstance(low, int) and isinstance(high, int) and low > 0 and high >= low:
+        return f"{low / 100:.2f}–{high / 100:.2f} 元/百万"
+    return "—"
+
+
 def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
-    """逐模型底价表：``模型 | 上游 | 目录 | 探针 | 本机底价 | 生效来源``。
+    """逐模型底价表：``模型 | 上游 | 目录 | 探针 | 本机底价 | 云端建议价 | 生效来源``。
 
     「生效来源」按「云端覆盖 > 本机底价 > 未设价」显示（云端没开通就给「待云端开通」，
     这一列是客户判断「我填的价到底有没有生效」的唯一依据，不许留空也不许写「未知」）。
     """
     local = bids.get("rows") if isinstance(bids.get("rows"), Mapping) else {}
     cloud = bids.get("cloud") if isinstance(bids.get("cloud"), Mapping) else {}
-    cloud_pending = str(cloud.get("state") or "") != "ok"
+    cloud_state = str(cloud.get("state") or "")
+    cloud_pending = cloud_state != "ok"
+    suggested: dict[str, Mapping[str, Any]] = {}
+    for row in cloud.get("models") or []:
+        if isinstance(row, Mapping) and row.get("model"):
+            suggested[str(row["model"])] = row
     rows: list[Row] = []
     for item in plan.get("models") or []:
         if not isinstance(item, Mapping):
@@ -1766,7 +1783,8 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
         entry = local.get(model)
         price = str(entry.get("min_price") or "") if isinstance(entry, Mapping) else ""
         if cloud_pending & bool(price):
-            source = "本机底价（云端未开通）"
+            source = ("本机底价（云端暂无建议价）" if cloud_state == "empty"
+                      else "本机底价（云端未开通）")
         elif price:
             source = BID_SOURCE_TEXT["local"]
         else:
@@ -1778,6 +1796,7 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
                          "✓" if item.get("canonical") else "未映射",
                          probe,
                          (price + " 元/百万") if price else "未设价",
+                         _suggested_price_text(suggested.get(model)),
                          source),
                         key=model,
                         tone="default" if price else "muted",
@@ -2013,7 +2032,8 @@ def _token_plan(snapshot: Snapshot) -> View:
             Card("共享预算", budget, budget_meta + "（本机限额设置）", "default"),
             Card("今日已共享", shared_value, shared_meta, "mint" if used else "muted"),
         ),
-        table=Table(("模型", "上游", "目录", "探针", "本机底价", "生效来源"), tuple(bid_rows),
+        table=Table(("模型", "上游", "目录", "探针", "本机底价", "云端建议价", "生效来源"),
+                    tuple(bid_rows),
                     narrow_hide=("目录",),
                     note=planned + ("｜" + discover_note if discover_note else ""),
                     empty=("还没有模型行：填「请求地址」与「密钥」，再点「读取模型清单」。"
