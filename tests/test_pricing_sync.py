@@ -88,3 +88,48 @@ def test_suggested_text_is_rendered_from_minor_units():
         == "0.10–0.50 元/百万"
     assert _suggested_price_text(None) == "—"
     assert _suggested_price_text({"price_min_minor": 0, "price_max_minor": 50}) == "—"
+
+
+def test_desktop_reads_cached_suggestions_without_network():
+    from djb_node.desktop.datasource import LocalDataSource
+
+    store = _Store()
+    store.kv[facts.PRICING_SYNC_KV] = {"state": "ok", "source": "market_min",
+                                       "fallback_from": "settled_avg"}
+    store.kv[facts.PRICING_SYNC_MODELS_KV] = {
+        "state": "ok", "models": [{"model": "gpt-x", "price_min_minor": 10,
+                                   "price_max_minor": 50}]}
+    source = object.__new__(LocalDataSource)
+    source._store = lambda: store                     # 只读缓存，不发请求
+    got = source._pricing_source()
+    assert got["state"] == "ok" and got["source"] == "market_min"
+    assert got["fallback_from"] == "settled_avg"
+    assert got["models"][0]["price_min_minor"] == 10
+
+
+def test_desktop_empty_cache_says_no_published_book():
+    from djb_node.desktop.datasource import LocalDataSource
+
+    store = _Store()
+    store.kv[facts.PRICING_SYNC_KV] = {"state": "empty", "source": "legacy"}
+    store.kv[facts.PRICING_SYNC_MODELS_KV] = {"state": "empty", "models": []}
+    source = object.__new__(LocalDataSource)
+    source._store = lambda: store
+    got = source._pricing_source()
+    assert got["state"] == "empty"
+    assert "暂无" in got["text"] and got["models"] == []
+
+
+def test_bid_rows_show_suggested_price_column():
+    from djb_node.desktop.views import _bid_rows
+
+    plan = {"models": [{"model": "gpt-x", "upstream_id": "up-1", "canonical": "gpt-x",
+                        "announceable": True}]}
+    bids = {"rows": {}, "cloud": {"state": "ok", "source": "market_min",
+                                  "models": [{"model": "gpt-x", "price_min_minor": 10,
+                                              "price_max_minor": 50}]}}
+    rows = _bid_rows(plan, bids)
+    assert len(rows) == 1
+    assert len(rows[0].cells) == 7
+    assert rows[0].cells[5] == "0.10–0.50 元/百万"
+    assert rows[0].cells[6] == "未设价"
