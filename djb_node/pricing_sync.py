@@ -68,6 +68,10 @@ class PricingSyncClient:
                        "at": iso(self._now())}
             self._last = outcome
             return outcome
+        # 重配对/轮换密钥后，daemon 不一定重启；每轮按当前 key 重建，避免拿旧 key 401。
+        current_key = getattr(self.api, "client_key", key)
+        if current_key is not None and current_key != key:
+            self.api = NodeApi(self.config.gateway_url, client_key=key, http=self.http)
         try:
             payload = self.api.pricing_suggested()
         except DjbError as exc:
@@ -132,11 +136,19 @@ class PricingSyncClient:
         backoff = (60, 300, 900, 1800)
         failures = 0
         while not self._stop.is_set():
-            outcome = self.sync()
-            if outcome.get("state") in ("ok", "empty", "skipped"):
-                failures = 0
-                interval = facts.PRICING_SYNC_INTERVAL_S
-            else:
+            try:
+                outcome = self.sync()
+                if outcome.get("state") in ("ok", "empty", "skipped"):
+                    failures = 0
+                    interval = facts.PRICING_SYNC_INTERVAL_S
+                else:
+                    interval = backoff[min(failures, len(backoff) - 1)]
+                    failures += 1
+            except Exception as exc:                         # noqa: BLE001 - 线程不能死
+                # sync() 内部已兜住网络/形状错误；这里兜 store 写入等意外，留事件再退避。
+                event("pricing.sync.crashed", level="warning", error=type(exc).__name__)
+                self._last = {"state": "error", "error": type(exc).__name__,
+                              "at": iso(self._now())}
                 interval = backoff[min(failures, len(backoff) - 1)]
                 failures += 1
             if self._stop.wait(max(1.0, float(interval))):

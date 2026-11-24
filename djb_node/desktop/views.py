@@ -1770,9 +1770,11 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
     cloud_state = str(cloud.get("state") or "")
     cloud_pending = cloud_state != "ok"
     suggested: dict[str, Mapping[str, Any]] = {}
-    for row in cloud.get("models") or []:
-        if isinstance(row, Mapping) and row.get("model"):
-            suggested[str(row["model"])] = row
+    if cloud_state == "ok":
+        # state 不是 ok（empty/pending/error）时 models 可能是上一轮残留，不能继续展示旧建议价。
+        for row in cloud.get("models") or []:
+            if isinstance(row, Mapping) and row.get("model"):
+                suggested[str(row["model"])] = row
     rows: list[Row] = []
     for item in plan.get("models") or []:
         if not isinstance(item, Mapping):
@@ -1800,7 +1802,8 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
                          source),
                         key=model,
                         tone="default" if price else "muted",
-                        narrow=(model, price or "未设价", source)))
+                        # 7 列无法压成 3 列而不错位；紧凑视图宁可整表横滚。
+                        narrow=()))
     return rows
 
 

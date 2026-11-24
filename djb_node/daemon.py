@@ -855,6 +855,12 @@ class Daemon:
         if "gateway_url" in changed:
             # 下一次 tick 按新地址重建客户端；已建立的长连接不动（在途请求照常完成）
             self.api = None
+            # pricing_sync 自己持有 NodeApi，不会随 self.api 重建；地址变了必须重启线程，
+            # 否则会一直打旧网关（直到重启 daemon 或再切一次开关）。
+            if self._subsystem_running("pricing_sync"):
+                self._stop_pricing_sync()
+                self._start_pricing_sync()
+                applied.append("pricing_sync:restarted")
             notes.append("服务端地址已切换；下次心跳起走新地址")
             applied.append("gateway_url")
         if "log_level" in changed:
