@@ -1821,6 +1821,14 @@ class Daemon:
             policy_ok, policy_reason = policy_mod.verify(policy, now=now)
         conservative = (not policy_ok) or self._policy_invalid or \
             (self._consecutive_failures >= facts.HEARTBEAT_FAIL_CONSERVATIVE_AFTER)
+        if self.machine.snapshot.reason == "credential_invalid" and conservative:
+            # G1（RDP-SIM-20261125）：凭据失效是比「保守模式」更具体的原因，**不许被覆盖**。
+            # 修前：心跳/策略/通道三处 40101 → machine.pause("credential_invalid")，紧接着
+            # `_evaluate` 因 policy 过期判 conservative 并改写 reason ⇒ status 只剩
+            # 「保守模式（策略/网络问题）→ 恢复网络后会自动重试」，用户永远等不到，也不会
+            # 想到要重新绑定。
+            return Decision(False, "credential_invalid", "credential_invalid",
+                            NEXT_STEP_FOR("credential_invalid"))
         unbound = not bool(self.credentials.client_key())
         snapshot = self.machine.snapshot
         if unbound and self._register_conflict_pending():

@@ -320,13 +320,23 @@ def cmd_env(args: argparse.Namespace) -> int:
 
 
 # ─────────────────────────────────────────────────────────── auth
+def _credentials_backend_line(credentials: dict[str, Any]) -> str:
+    """凭据后端一行：只有真的存在 POSIX 权限位时才写出来（Windows 上不写 0o666）。"""
+    backend = str(credentials.get("storage"))
+    mode = credentials.get("file_mode")
+    if mode:
+        return "凭据后端：" + backend + "（" + str(mode) + "）"
+    if os.name == "nt":
+        return "凭据后端：" + backend + "（Windows ACL，无 POSIX 权限位）"
+    return "凭据后端：" + backend
+
+
 def _auth_status_text(value: dict[str, Any]) -> str:
     """``djb auth --status`` 的人类可读输出；未绑定时给出可照抄的绑定步骤（含网页端地址）。"""
     lines = [
         "节点 " + str(value.get("node_id") or "(未注册)")
         + " · " + ("已绑定" if value.get("bound") else "未绑定（只做离线自测）"),
-        "凭据后端：" + str(value["credentials"].get("storage"))
-        + "（" + str(value["credentials"].get("file_mode")) + "）",
+        _credentials_backend_line(value["credentials"]),
         "服务端：" + str(value.get("gateway")),
     ]
     if not value.get("bound"):

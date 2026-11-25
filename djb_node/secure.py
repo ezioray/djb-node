@@ -160,7 +160,10 @@ class CredentialStore:
             "storage": STORAGE_BACKEND,
             "note": STORAGE_NOTE,
             "file": self.paths.credentials_file,
-            "file_mode": oct(file_mode(self.paths.credentials_file) or 0),
+            # Windows 无 POSIX mode：报 0o666 既无意义又与「file-0600」自相矛盾
+            # （RDP-SIM-20261125 G2）。只有非 nt 才给权限位。
+            "file_mode": (None if os.name == "nt"
+                          else oct(file_mode(self.paths.credentials_file) or 0)),
             "node_id": data.get("node_id"),
             "client_key_set": bool(client_key),
             "client_key_masked": mask_secret(client_key) if client_key else None,
