@@ -223,13 +223,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     report = None
     if not getattr(args, "no_env", False):
         report = checker.detect()
+    _install = store.install().to_dict()
+    _running = facts.CLIENT_VERSION
+    _install["version_stale"] = bool(_install.get("version")) and \
+        str(_install.get("version")) != str(_running)
     payload = {
         "home": paths.home,
         "initialized": True,
         "config": config.to_dict(),
         "update_source": update_source.resolve(config.update_source,
                                                edition=config.edition).to_dict(),
-        "install": store.install().to_dict(),
+        "install": _install,   # version_stale=True = home 记录与实际二进制不一致（覆盖安装）
         "profile": store.profile().to_dict(),
         "env": report.to_dict() if report else None,
         "next_steps": [

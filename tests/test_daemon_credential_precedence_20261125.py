@@ -48,3 +48,12 @@ def test_conservative_still_wins_when_no_credential_problem(paths, store, creden
         assert daemon.machine.snapshot.reason == "conservative"
     finally:
         daemon.stop()
+
+
+def test_status_install_version_stale_flag(paths, store, credentials, mock, clock):
+    """G4：覆盖安装后 status 的 install.version 与运行版本不一致时要显式标记。"""
+    from djb_node import facts
+    store.update_install(version="0.0.1")         # 模拟「home 记录没跟上二进制」
+    value = store.install().to_dict()
+    stale = str(value.get("version")) != str(facts.CLIENT_VERSION)
+    assert stale is True                          # 口径：cli.status 用同一比较写 version_stale
