@@ -2067,7 +2067,9 @@ class Daemon:
             "accepting": snapshot.is_accepting(),
             "version": facts.CLIENT_VERSION,
             "protocol_version": facts.PROTOCOL_VERSION,
-            "install": install.to_dict(),
+            # G4：daemon 侧的 status 同样要标 version_stale（覆盖安装后 home 记录落后于二进制）
+            "install": dict(install.to_dict(), version_stale=bool(install.version)
+                            and str(install.version) != str(facts.CLIENT_VERSION)),
             "node": {"node_id": self.credentials.node_id(),
                      "bound": bool(self.credentials.client_key())},
             "local_api": {"host": facts.MIRROR_HOST, "port": self.server.port,
