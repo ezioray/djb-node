@@ -333,6 +333,11 @@ class Daemon:
         self._probe_interval_s = facts.PROBE_PERIODIC_DEFAULT_S
         self._next_probe_at = self._now()
         self._last_probe: dict[str, Any] = {}
+        # 事故 02-INCIDENT-PROBE-BURN：云端 429 后必须退避，禁止无声重试。
+        # None = 未处于退避；到点自动解除（不需要重启、不需要人工清）。
+        self._probe_backoff_until: datetime | None = None
+        self._probe_backoff_reason: str | None = None
+        self._probe_backoff_notice_at: datetime | None = None
         # F14 热重载：SIGHUP 只置位，实际加载在主循环里做（信号上下文不碰锁）
         self._reload_requested = False
         self.last_reload: dict[str, Any] | None = None
@@ -1545,6 +1550,22 @@ class Daemon:
         超预算的模型留到下一轮（`not_probed`，不算失败）。
         失败按指数退避拉长下一轮间隔（`probe.periodic_interval_s`）。
         """
+        # 事故 02-INCIDENT-PROBE-BURN 的结构性修复（客户端侧）：
+        # 云端明确要求退避（42901 / Retry-After）时，**这一轮连上游都不碰** ——
+        # 花钱的调用在本地，只有本地不发起才真的省得下来。
+        # 手动 probe（reason="manual"）不受限：那是人在排障，且会留痕。
+        if reason != "manual" and self._probe_backoff_until is not None:
+            if now < self._probe_backoff_until:
+                if (self._probe_backoff_notice_at is None
+                        or (now - self._probe_backoff_notice_at).total_seconds() >= 300):
+                    self._probe_backoff_notice_at = now
+                    event("upstream.probe_backoff_skip", level="info", reason=reason,
+                          until=iso(self._probe_backoff_until),
+                          why=self._probe_backoff_reason)
+                return self._last_probe
+            self._probe_backoff_until = None
+            self._probe_backoff_reason = None
+            event("upstream.probe_backoff_cleared", level="info", reason=reason)
         # 0.3.8（RC14 复盘 P0-2）：预算可配，但**不得超过一个心跳周期** ——
         # 探针内联在主循环里，超一个心跳就会让节点 presence 掉档（见 facts 注释）。
         budget_s = facts.probe_pass_budget_s()
@@ -1673,6 +1694,18 @@ class Daemon:
         try:
             self.api.report_probe({"upstream_id": server_id, **report})
         except DjbError as exc:
+            retry_after = getattr(exc, "retry_after", None)
+            if exc.code == 42901 or retry_after:
+                wait_s = int(retry_after) if retry_after else facts.PROBE_BACKOFF_DEFAULT_S
+                wait_s = max(60, min(wait_s, facts.PROBE_BACKOFF_MAX_S))
+                self._probe_backoff_until = self._now() + timedelta(seconds=wait_s)
+                self._probe_backoff_reason = getattr(exc, "reason", None) or "rate_limited"
+                self._probe_backoff_notice_at = self._now()
+                event("upstream.probe_backoff_set", level="warning", reason=reason,
+                      upstream_id=record.id, code=exc.code, wait_s=wait_s,
+                      until=iso(self._probe_backoff_until),
+                      why=self._probe_backoff_reason)
+                return
             event("upstream.probe_report_failed", level="warning", reason=reason,
                   upstream_id=record.id, error=type(exc).__name__, code=exc.code)
             return

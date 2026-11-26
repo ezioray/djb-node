@@ -423,3 +423,45 @@ def test_all_models_ok_still_counts_verified(paths, store, credentials, mock, cl
         assert result["verified"] == 1 and result["failed"] == 0
     finally:
         daemon.stop()
+
+
+# ───────────────────── 事故 02-INCIDENT-PROBE-BURN：429 必须退避，禁止无声重试
+def test_429_sets_backoff_and_stops_paid_probing(paths, store, credentials, mock, clock):
+    """云端 429（带 Retry-After）后：本轮留痕 + 下一轮**一次上游都不打**。
+
+    这条用例守的是事故的第二个根因：闸门掐在回执上，节点被拒后仍按 2.2 次/分钟
+    继续打上游两天。花费在本地发生，只有本地停手才真的省钱。
+    """
+    _add_upstream(store, mock)
+    mock.probe_status = 429
+    mock.extra_headers["Retry-After"] = "600"
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        daemon.probe_now(reason="periodic")
+        assert daemon._probe_backoff_until is not None, "429 没有设置退避"
+        assert daemon._probe_backoff_reason == "probe_budget_exceeded"
+        spent_before = _chat_count(mock)
+        daemon.probe_now(reason="periodic")
+        assert _chat_count(mock) == spent_before, "退避期内仍在打上游（钱还在烧）"
+        # 手动 probe 是人在排障：允许穿透退避，但要留痕
+        daemon.probe_now(reason="manual")
+        assert _chat_count(mock) > spent_before, "手动 probe 被误拦"
+    finally:
+        daemon.stop()
+
+
+def test_backoff_defaults_when_no_retry_after(paths, store, credentials, mock, clock):
+    """云端只给 429、不给 Retry-After 时，用 facts 的默认退避（不许当成 0）。"""
+    _add_upstream(store, mock)
+    mock.probe_status = 429
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        daemon.probe_now(reason="periodic")
+        until = daemon._probe_backoff_until
+        assert until is not None
+        delta = (until - daemon._now()).total_seconds()
+        assert facts.PROBE_BACKOFF_DEFAULT_S - 5 <= delta <= facts.PROBE_BACKOFF_DEFAULT_S + 5
+    finally:
+        daemon.stop()

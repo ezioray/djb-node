@@ -544,6 +544,15 @@ PROBE_TIMEOUT_S = _float_env("DJB_NODE_PROBE_TIMEOUT_S", 20.0)
 """
 PROBE_FRESH_S = 15 * 60
 """last_probe_at 新鲜窗口：超过即不进容量公告（默认 15 min）。"""
+PROBE_BACKOFF_DEFAULT_S = 900
+"""云端 429 未给 Retry-After 时的退避秒数（事故 02-INCIDENT-PROBE-BURN）。
+
+为什么不猜更小：探针花费在**本地**（节点自己打上游），429 说明云端已经不想再收这张
+上游的回执；继续探就是纯烧钱。15 min 与一个新鲜窗口同量级，既不烧钱也不会把
+"云端临时抖动"拖成一天不探。
+"""
+PROBE_BACKOFF_MAX_S = 3600
+"""退避上限（秒）：Retry-After 再长也每小时最多试一次，免得一次误判把探针钉死全天。"""
 PROBE_PERIODIC_DEFAULT_S = PROBE_FRESH_S // 2
 """周期复探的**基础**间隔（秒）= 新鲜度一半 = 450 s（7.5 min）。ROUND3 / C-01b。
 
