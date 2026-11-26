@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: DJB Protocol API
-  version: 1.17.1
-  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段（覆盖 M01–M14、M16–M18）
+  version: 1.18.0
+  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点（覆盖 M01–M14、M16–M18）
   description: "DJB 联脑的对外可观测契约。spec 是唯一真相源：客户端 SDK、云端路由与校验、\n契约测试、文档站都从本文件生成或对照，任何一方不得绕过 spec 自行定义。\n\n- 命名空间：`/v1/*` 为 OpenAI\
     \ 兼容网关面；`/api/v1/*` 为控制面（节点/用方/协议/后台）。\n- 可用性：`x-djb-availability` 标记「不是所有部署都提供」的面；`m03` = 仅 M03 网关装配\n  （`DJB_GATEWAY_M03=1`）时挂载，默认部署返回\
     \ 404，客户端应按「端点不存在」降级。\n- 版本：URL 中的 `v1` 是**协议 MAJOR**，冻结；新 MAJOR 走新前缀（`/v2`、`/api/v2`）\n  并与旧前缀并存一个弃用周期，不得在旧前缀内做破坏性变更。\n\
@@ -13005,6 +13005,71 @@ paths:
             application/json:
               schema: {type: object, additionalProperties: true}
         "400": {description: "channel/source/window_kind/reason/ticket 非法（40001 invalid_argument）"}
+        "403": {description: "非 SUPER（40301）"}
+
+  /api/v1/admin/pricing/grade-policy:
+    get:
+      operationId: r13_get_admin_grade_policy
+      summary: 管理面读——分级折扣（G0–G4 每级最新策略；未配置的级 configured=false，不补 0）
+      tags: [rc8]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grades:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        grade: {type: string, enum: [G0, G1, G2, G3, G4]}
+                        buyer_max_bp: {type: [integer, "null"], minimum: 1000, maximum: 20000}
+                        cap_bp: {type: [integer, "null"], minimum: 1000, maximum: 20000}
+                        suggest_band_bp: {type: [integer, "null"], minimum: 0, maximum: 5000}
+                        enabled: {type: boolean}
+                        policy_version: {type: [integer, "null"]}
+                        configured: {type: boolean, description: "false = 该级从未配置过（页面显示「—」，不带默认值）"}
+                      additionalProperties: true
+                additionalProperties: true
+        "403": {description: "缺读权（40301）"}
+    put:
+      operationId: r13_put_admin_grade_policy
+      summary: 管理面写——追加一条分级策略（SUPER 单签；只追加，不覆盖历史）
+      tags: [rc8]
+      description: |
+        只追加：每次写入生成新 `policy_version`，旧行不删不改；回滚 = 再追加一条旧值。
+        `reason` 必填（≥4 字）并进审计；`ticket` 可选但建议填。
+        等级非法或基点越界 ⇒ 400（不写库）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [grade, buyer_max_bp, cap_bp, suggest_band_bp, reason]
+              properties:
+                grade: {type: string, enum: [G0, G1, G2, G3, G4]}
+                buyer_max_bp: {type: integer, minimum: 1000, maximum: 20000}
+                cap_bp: {type: integer, minimum: 1000, maximum: 20000}
+                suggest_band_bp: {type: integer, minimum: 0, maximum: 5000}
+                enabled: {type: boolean, default: true}
+                reason: {type: string, minLength: 4, maxLength: 512}
+                ticket: {type: string, maxLength: 200}
+              additionalProperties: false
+      responses:
+        "200":
+          description: OK（返回新 policy_version）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  policy: {type: object, additionalProperties: true}
+                additionalProperties: true
+        "400": {description: "grade/bp/reason 非法（40012 invalid_grade_policy）"}
         "403": {description: "非 SUPER（40301）"}
 
   /api/v1/node/binding/device:
