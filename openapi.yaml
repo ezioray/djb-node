@@ -2,7 +2,7 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: DJB Protocol API
-  version: 1.18.0
+  version: 1.19.0
   summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点（覆盖 M01–M14、M16–M18）
   description: "DJB 联脑的对外可观测契约。spec 是唯一真相源：客户端 SDK、云端路由与校验、\n契约测试、文档站都从本文件生成或对照，任何一方不得绕过 spec 自行定义。\n\n- 命名空间：`/v1/*` 为 OpenAI\
     \ 兼容网关面；`/api/v1/*` 为控制面（节点/用方/协议/后台）。\n- 可用性：`x-djb-availability` 标记「不是所有部署都提供」的面；`m03` = 仅 M03 网关装配\n  （`DJB_GATEWAY_M03=1`）时挂载，默认部署返回\
@@ -5179,6 +5179,57 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/node/probe-permits:
+    post:
+      tags:
+      - node
+      summary: 申请探针许可（先拿票、后花钱）
+      operationId: issueNodeProbePermit
+      description: '**顺序反转**：先问服务端能不能花钱，再花钱。节点在本地探测上游之前调用本端点领一张
+
+        短期许可（`permit`，无状态签名令牌，TTL 120 s，绑定 node + upstream）；领不到就不探测。
+
+        额度口径与 `POST /node/upstream/probe` 同源：当日回执已达上限 → `429` + `Retry-After`，
+
+        节点应等到 `Retry-After` 之后再来，**不要重试撞墙**（事故 02-INCIDENT-PROBE-BURN）。
+
+        校验强度由部署开关 `DJB_PROBE_PERMIT_MODE` 决定（`off` / `shadow` / `enforce`），
+
+        默认 `off` 时上报端不看票，老客户端零影响。
+
+        '
+      security:
+      - nodeClientKey: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/ProtocolVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeProbePermitRequest'
+      responses:
+        '200':
+          description: 已签发许可
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeProbePermit'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
   /api/v1/node/channel/poll:
@@ -18747,6 +18798,50 @@ components:
         account_id:
           type: string
           description: 可选；缺省绑定到当前会话账户。
+    NodeProbePermitRequest:
+      type: object
+      additionalProperties: true
+      required:
+      - upstream_id
+      properties:
+        upstream_id:
+          type: string
+          format: uuid
+          description: 要探测的接入（必须属于调用节点）。
+    NodeProbePermit:
+      type: object
+      additionalProperties: true
+      required:
+      - upstream_id
+      - permit
+      - permit_id
+      - expires_at
+      properties:
+        upstream_id:
+          type: string
+          format: uuid
+        permit:
+          type: string
+          description: '签名令牌，上报体检时原样带回（`permit` 字段）。'
+        permit_id:
+          type: string
+          description: 令牌 jti，仅用于日志/排障。
+        expires_at:
+          type: string
+          format: date-time
+        ttl_s:
+          type: integer
+        mode:
+          type: string
+          enum:
+          - 'off'
+          - shadow
+          - enforce
+          description: 当前部署的强制档位。
+        budget:
+          type: object
+          additionalProperties: true
+          description: 与回执 `probe_budget` 同口径。
     NodeProbeReport:
       type: object
       additionalProperties: true
@@ -18794,6 +18889,11 @@ components:
             省略 = 未标定，按原口径处理（不因缺省拒绝）。
 
             '
+        permit:
+          type: string
+          description: '探针许可令牌（`POST /api/v1/node/probe-permits` 取）。缺失时按部署档位处理：
+
+            `off` 忽略、`shadow` 记录、`enforce` 拒绝（403 / 40306）。'
         checked_at:
           type: string
           format: date-time
