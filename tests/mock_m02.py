@@ -63,6 +63,11 @@ class MockServer:
         self.quote_status = 201
         #: 探针上报的模拟状态（200=正常；429=预算超限，配合 extra_headers["Retry-After"]）
         self.probe_status = 200
+        # P4（R29）：permit 签发行为。permit_enabled=False 模拟**老云端**（404 → 客户端降级）
+        self.permit_enabled = True
+        self.permit_status = 200
+        self.permits_issued: list[dict] = []
+        self.reports_seen: list[dict] = []
         self.policy_version = POLICY_VERSION
         self.policy_issued_at: str | None = None
         self.policy_updated = True
@@ -279,7 +284,25 @@ class MockServer:
                                      "models_declared": body.get("models") or [],
                                      "probe_hint": "probe_locally"})
                     return
+                if path == "/api/v1/node/probe-permits":
+                    if not outer.permit_enabled:
+                        self._json(404, {"error": {"code": 40401, "message": "not found"}})
+                        return
+                    if outer.permit_status != 200:
+                        self._error(outer.permit_status, 42901, "probe budget exceeded",
+                                    reason="probe_budget_exceeded")
+                        return
+                    permit = {"permit": f"v1.stub.{len(outer.permits_issued)}",
+                              "permit_id": f"jti-{len(outer.permits_issued)}",
+                              "upstream_id": body.get("upstream_id"),
+                              "expires_at": _iso_now(), "ttl_s": 120, "mode": "enforce",
+                              "budget": {"limit": 4, "used_today": 0, "remaining": 3,
+                                         "next_allowed_at": _iso_now(), "retry_after_s": 0}}
+                    outer.permits_issued.append(permit)
+                    self._json(200, permit)
+                    return
                 if path == "/api/v1/node/upstream/probe":
+                    outer.reports_seen.append(body)
                     # 事故 02-INCIDENT-PROBE-BURN：可模拟云端 429（含 Retry-After），
                     # 用来验证客户端退避——旧客户端在这里是**无声重试**。
                     if outer.probe_status != 200:

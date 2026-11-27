@@ -465,3 +465,52 @@ def test_backoff_defaults_when_no_retry_after(paths, store, credentials, mock, c
         assert facts.PROBE_BACKOFF_DEFAULT_S - 5 <= delta <= facts.PROBE_BACKOFF_DEFAULT_S + 5
     finally:
         daemon.stop()
+
+
+def test_report_carries_permit_from_cloud(paths, store, credentials, mock, clock):
+    """P4（R29）：探测前先领票，上报时把 `permit` 带上。"""
+    _add_upstream(store, mock)
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        daemon.probe_now(reason="periodic")
+        # 启动本身可能已跑过一轮（所以用 >=1 而不是 ==1）
+        assert len(mock.permits_issued) >= 1, "没有申请许可就上报了（等于先花钱后问）"
+        assert mock.reports_seen, "没有上报"
+        issued = {p["permit"] for p in mock.permits_issued}
+        assert mock.reports_seen[-1].get("permit") in issued, "上报没带许可"
+    finally:
+        daemon.stop()
+
+
+def test_old_cloud_without_permit_endpoint_degrades(paths, store, credentials, mock, clock):
+    """老云端（无 permit 端点）→ 404 → 客户端照旧上报，不阻塞体检。"""
+    _add_upstream(store, mock)
+    mock.permit_enabled = False
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        daemon.probe_now(reason="periodic")
+        assert mock.permits_issued == []
+        assert mock.reports_seen, "老云端上不该因为领票失败就不上报"
+        assert "permit" not in mock.reports_seen[-1]
+    finally:
+        daemon.stop()
+
+
+def test_permit_429_sets_backoff_before_spending(paths, store, credentials, mock, clock):
+    """领票被 429 → **不打上游、不上报**，直接退避（钱没花出去）。"""
+    _add_upstream(store, mock)
+    mock.permit_status = 429
+    mock.extra_headers["Retry-After"] = "900"
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        before = _chat_count(mock)
+        daemon.probe_now(reason="periodic")
+        assert _chat_count(mock) == before, "领票被拒后仍打了上游（钱白花）"
+        assert daemon._probe_backoff_until is not None
+        assert daemon._probe_backoff_reason == "probe_budget_exceeded"
+        assert mock.reports_seen == []
+    finally:
+        daemon.stop()

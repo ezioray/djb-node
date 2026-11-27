@@ -1691,8 +1691,36 @@ class Daemon:
             mapping = {}
         server_id = mapping.get(str(record.id), record.id) if isinstance(mapping, dict) \
             else record.id
+        # P4（R29）：先领票、后上报。领不到票（老云端 / 额度耗尽 / 网络抖动）一律照旧上报：
+        # 服务端在 off 档不看票、在 enforce 档会 403 → 走下面的 backoff 分支。
+        permit = None
         try:
-            self.api.report_probe({"upstream_id": server_id, **report})
+            issued = self.api.issue_probe_permit(str(server_id))
+        except DjbError as exc:
+            retry_after = getattr(exc, "retry_after", None)
+            if exc.code == 42901 or retry_after:
+                wait_s = int(retry_after) if retry_after else facts.PROBE_BACKOFF_DEFAULT_S
+                wait_s = max(60, min(wait_s, facts.PROBE_BACKOFF_MAX_S))
+                self._probe_backoff_until = self._now() + timedelta(seconds=wait_s)
+                self._probe_backoff_reason = getattr(exc, "reason", None) or "probe_budget"
+                self._probe_backoff_notice_at = self._now()
+                event("upstream.probe_backoff_set", level="warning", reason=reason,
+                      upstream_id=record.id, code=exc.code, wait_s=wait_s,
+                      until=iso(self._probe_backoff_until), why="permit_denied")
+                return
+            issued = None
+        except Exception:                                    # pragma: no cover - 防御
+            issued = None
+        if issued:
+            permit = issued.get("permit")
+            event("upstream.probe_permit_issued", upstream_id=record.id,
+                  permit_id=issued.get("permit_id"), expires_at=issued.get("expires_at"),
+                  mode=issued.get("mode"))
+        try:
+            body = {"upstream_id": server_id, **report}
+            if permit:
+                body["permit"] = permit
+            self.api.report_probe(body)
         except DjbError as exc:
             retry_after = getattr(exc, "retry_after", None)
             if exc.code == 42901 or retry_after:

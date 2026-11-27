@@ -28,6 +28,8 @@ PATHS: dict[str, str] = {
     "heartbeat": "/api/v1/node/heartbeat",
     "upstream": "/api/v1/node/upstream",
     "upstream_probe": "/api/v1/node/upstream/probe",
+    # 探针「签发」（P4 · REL-20261127-R29）：花钱前先领票；老云端没有此路径 → 404 → 降级
+    "probe_permits": "/api/v1/node/probe-permits",
     "policy": "/api/v1/node/policy",
     "capabilities": "/api/v1/protocol/capabilities",
     "deprecations": "/api/v1/protocol/deprecations",
@@ -45,6 +47,8 @@ PATHS: dict[str, str] = {
 CLIENT_CAPABILITIES: tuple[str, ...] = (
     "chat_completions", "receipts", "policy", "capacity_announcement",
     "upstream_probe", "protocol_negotiation",
+    # P4（R29）：可用「先领票再探测」；服务端是否强制由 DJB_PROBE_PERMIT_MODE 决定
+    "probe_permits",
     # 报价能力位（CR-20261106-OFFICIAL-SUPPLY-01）**追加在末尾**，老服务端忽略未知位。
     # 服务端 `POST /api/v1/schedule/quotes` 不校验能力位（`app/scheduling/router.py`
     # 只看 X-Client-Key），所以即使服务端未公告 quotes、交集为空也不影响调用。

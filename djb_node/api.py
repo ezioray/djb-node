@@ -163,6 +163,24 @@ class NodeApi:
         body = response.json()
         return body if isinstance(body, dict) else {}
 
+    def issue_probe_permit(self, upstream_id: str) -> dict[str, Any] | None:
+        """领一张探针许可（P4 · R29）。失败**不抛**：返回 ``None`` 让调用方按旧路走。
+
+        为什么不抛：老云端（<1.19.0）没有这个路径，404 属正常降级；网络抖动也不该
+        让整轮探针停摆——签发的意义是**省钱**，不是**挡住体检**。
+        """
+        try:
+            response = self._call("POST", protocol.PATHS["probe_permits"],
+                                  json_body={"upstream_id": upstream_id}, timeout=10)
+            body = response.json()
+            return body if isinstance(body, dict) and body.get("permit") else None
+        except DjbError as exc:
+            if exc.code in (40401, 404):
+                return None
+            raise
+        except Exception:
+            return None
+
     def report_probe(self, payload: dict[str, Any]) -> dict[str, Any]:
         response = self._call("POST", protocol.PATHS["upstream_probe"], json_body=payload,
                               timeout=20)
