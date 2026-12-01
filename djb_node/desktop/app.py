@@ -812,6 +812,7 @@ class DesktopApp:
                                     foreground=dual.color("muted_text"), background=ground,
                                     anchor="w", justify="left")
         self._ident_meta.pack(fill="x", pady=(4, 0))
+        self._ident_meta.bind("<Configure>", lambda _event: self._fit_ident_meta(), add="+")
         kit.Divider(side, color=dual.color("line")).pack(fill="x", padx=12)
         # 导航区可滚动（B2）：13 项 + 4 个分组头在 900×620 放不下，滚动条只在溢出时出现；
         # 不创建横向滚动条，内层宽永远钉成画布宽。
@@ -1341,15 +1342,19 @@ class DesktopApp:
         self._status = tk.Label(bar, text=DEFAULT_MESSAGE, font=fonts.sans(kit.px("micro")),
                                 foreground=dual.color("muted_text"),
                                 background=dual.color("surface3"), anchor="w")
-        self._status.pack(side="left", padx=(self._px(14), 0), pady=self._px(4))
         self._status_right = tk.Label(bar, text="—", font=fonts.sans(kit.px("micro")),
                                       foreground=dual.color("muted_text"),
                                       background=dual.color("surface3"), anchor="e")
+        # 先 pack 右侧：右侧是「GPU/显存/版本/主题」的完整信息，必须先拿到它的
+        # requested width；否则左侧长消息会先吃掉整条，右侧只剩几个像素（Tk 9 实测 8px）。
         self._status_right.pack(side="right", padx=(0, self._px(14)), pady=self._px(4))
+        self._status.pack(side="left", fill="x", expand=True,
+                          padx=(self._px(14), 0), pady=self._px(4))
         # 2026-11-24：字阶整体 +1px 后，900px 宽窗里「GPU · 显存 · 版本 · 主题」四段放不下
         # （需求 273 px / 实得 197 px），而窄窗阈值仍是 760 —— 阈值跟不上字阶。
         # 这里按**实测是否被裁**退一档，而不是再加一个魔法宽度。
-        bar.bind("<Configure>", lambda _event: self._fit_status_right())
+        # 左侧状态消息同样按实测宽度收缩（Tk 8.6 + CJK 字体下 900px 会多出 ~78px）。
+        bar.bind("<Configure>", lambda _event: self._fit_status_texts())
 
     def _sync_content_width(self) -> None:
         """把内容列宽钉回画布宽（B4：**任何时刻**内容宽 ≤ 画布宽）。
@@ -2443,9 +2448,11 @@ class DesktopApp:
         snapshot = self._controller.snapshot
         # D4：失败提示粘住期间不许被「已连接 · …」这类常规状态行覆盖
         sticky = getattr(self, "_sticky_error", "")
+        self._status_full = sticky or self._status_line()
         self._status.configure(
-            text=(sticky or self._status_line()),
+            text=self._status_full,
             foreground=dual.color("red" if sticky else "muted_text"))
+        self._fit_status_left()
         pill, tone = self._pill_text()
         try:
             self._state_pill.set_text(pill, tone)
@@ -2500,7 +2507,22 @@ class DesktopApp:
         total = device.get("memory_total_mb")
         vram = (str(round(float(total) / 1024.0)) + " GB") if is_number(total) else "—"
         meta = (name + " · " + vram) if device else "显卡：暂不可用"
-        self._ident_meta.configure(text=self._fit_text(self._ident_meta, meta))
+        self._ident_meta_full = meta
+        self._ident_meta.configure(text=meta)
+        self._fit_ident_meta()
+
+    def _fit_ident_meta(self) -> None:
+        """侧栏「显卡 · 显存」放不下就截断加「…」；窗口/列宽变化后重新量。"""
+        label = getattr(self, "_ident_meta", None)
+        full = getattr(self, "_ident_meta_full", "")
+        if label is None or not full:
+            return
+        try:
+            fitted = self._fit_text(label, full)
+            if str(label.cget("text")) != fitted:
+                label.configure(text=fitted)
+        except Exception:                                  # pragma: no cover - 控件已销毁
+            return
 
     def _update_clock(self) -> None:
         """页头/头上的「数据截至」：只用 ``Snapshot.fetched_at``，没有就写「—」。"""
@@ -2546,6 +2568,24 @@ class DesktopApp:
                  "v" + CLIENT_VERSION,
                  theme_name]
         return "  ·  ".join(parts)
+
+    def _fit_status_texts(self) -> None:
+        """状态条左右两侧都按实测宽度收缩；窗口变宽时恢复完整文案。"""
+        self._fit_status_left()
+        self._fit_status_right()
+
+    def _fit_status_left(self) -> None:
+        """左侧消息放不下就截断加「…」，不硬裁、不换行（状态条固定 30px 高）。"""
+        label = getattr(self, "_status", None)
+        full = getattr(self, "_status_full", "")
+        if label is None or not full:
+            return
+        try:
+            fitted = self._fit_text(label, full)
+            if str(label.cget("text")) != fitted:
+                label.configure(text=fitted)
+        except Exception:                                  # pragma: no cover - 控件已销毁
+            return
 
     def _fit_status_right(self) -> None:
         """状态条右侧自适应：**实测**放不下就退到「版本 + 主题」，绝不让文字被硬裁。
@@ -2593,10 +2633,12 @@ class DesktopApp:
             width = int(label.winfo_width())
             if width <= 1:
                 return text
-            if self._text_width(label, text) <= width + 2:
+            # Label 的 reqwidth 含 ~6px 内边距：只按文字宽度裁到 width+2 仍会多 4px。
+            target = max(1, width - 6)
+            if self._text_width(label, text) <= target:
                 return text
             cut = text
-            while cut and self._text_width(label, cut + "…") > width + 2:
+            while cut and self._text_width(label, cut + "…") > target:
                 cut = cut[:-1]
             return (cut + "…") if cut else "…"
         except Exception:                                  # pragma: no cover - 控件已销毁

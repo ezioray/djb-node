@@ -401,7 +401,12 @@ def test_sidebar_legacy_rollback_matches_0_3_4(tmp_path, monkeypatch):
 
 
 def test_short_window_scrolls_the_nav_and_keeps_every_item_reachable(tmp_path):
-    """B2：900×620 下导航区可滚，最后一项滚到底能看全；1440 高不出现滚动条。"""
+    """B2：900×620 下导航区可滚，最后一项滚到底能看全；高窗不出现滚动条。
+
+    「高窗」用 1000 而不是 900：Tk 8.6 + Noto CJK 的行高下 13 项 + 4 个分组头
+    需要 651px，900 高只剩 638px 可用（差 13px，仍应显示滚动条）；1000 高才
+    真正「放得下」。这是字体度量差异，不是导航高度漂移。
+    """
     app, root = _window_app(tmp_path, 900)
     try:
         root.geometry("900x620")
@@ -415,8 +420,8 @@ def test_short_window_scrolls_the_nav_and_keeps_every_item_reachable(tmp_path):
         assert last.winfo_y() + last.winfo_height() <= visible_bottom + 1
         # 没有横向滚动：xview 永远在 (0, 1)
         assert app._nav_canvas.xview() == (0.0, 1.0)
-        # 回到高窗：13 项放得下 → 滚动条收起
-        root.geometry("1440x900")
+        # 回到高窗：13 项放得下 → 滚动条收起（CJK 字体需 1000 高，见 docstring）
+        root.geometry("1440x1000")
         root.update()
         assert not app._nav_scrollbar.winfo_ismapped()
     finally:
