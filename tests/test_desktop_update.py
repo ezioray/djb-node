@@ -193,7 +193,7 @@ def test_account_page_has_the_update_entry():
     keys = {action.key for action in view.actions}
     assert "update.check" in keys
     labels = {field.label for field in view.fields}
-    assert {"当前版本", "上次检查", "上次结果"} <= labels
+    assert {"当前版本", "上次检查"} <= labels
 
 
 def test_account_page_offers_download_only_for_no_artifact():

@@ -625,7 +625,8 @@ class Button(tk.Canvas):
     def __init__(self, master: Any, text: str, command: Callable[[], None] | None = None, *,
                  kind: str = "ghost", ground: str | None = None, px: float = typography.px("small"),
                  height: int = BTN_HEIGHTS["sm"], pad: int = 11, radius: int = 6,
-                 enabled: bool = True, **kwargs: Any) -> None:
+                 enabled: bool = True, disabled_reason: str = "",
+                 on_disabled: Callable[[str], None] | None = None, **kwargs: Any) -> None:
         self.kind = kind
         self.text = str(text)
         self.command = command
@@ -636,6 +637,12 @@ class Button(tk.Canvas):
         self._radius = int(radius)
         self._enabled = bool(enabled)
         self._hover = False
+        # CL-P1-02（0.6.3）：置灰/忙态**必须播报**，不许静默 return。
+        # ``disabled_reason`` 是给客户看的一句话；``on_disabled`` 由页面注入（toast/状态条），
+        # 组件本身不依赖 App，也能在无窗口测试里断言。
+        self.disabled_reason = str(disabled_reason or "")
+        self._on_disabled = on_disabled
+        self._disabled_click = False
         # G2-4（RC14 P0）：按下态 + 幂等闸。
         # ``_pressed`` 让「按下去」在**命令执行前**就重绘一次（≤200 ms 的视觉反馈）；
         # ``_busy`` 让同一次点击只跑一遍命令（双击 / 事件重入不再叠两个动作）。
@@ -655,8 +662,10 @@ class Button(tk.Canvas):
         self._redraw()
 
     # ── 状态
-    def set_enabled(self, enabled: bool) -> None:
+    def set_enabled(self, enabled: bool, *, reason: str | None = None) -> None:
         self._enabled = bool(enabled)
+        if reason is not None:
+            self.disabled_reason = str(reason)
         try:
             self.configure(takefocus=1 if enabled else 0)
         except Exception:                          # pragma: no cover
@@ -673,7 +682,10 @@ class Button(tk.Canvas):
     def _on_press(self, _event: Any = None) -> None:
         """按下即重绘（反馈先于命令）：真机上这一步就把「按到了」画出来。"""
         if not self._enabled:
+            # CL-P1-02：置灰也要接住这一下，松手时播报原因（不是静默 return）。
+            self._disabled_click = True
             return
+        self._disabled_click = False
         self._pressed = True
         self._redraw()
         try:
@@ -683,20 +695,57 @@ class Button(tk.Canvas):
 
     def _on_release(self, _event: Any = None) -> None:
         was_pressed = self._pressed
+        disabled_click = self._disabled_click
         self._pressed = False
+        self._disabled_click = False
         self._redraw()
-        if was_pressed and self._hover:   # 松手时鼠标已移出 = 取消，不触发命令
+        if not self._enabled:
+            if disabled_click:
+                self._notify_disabled()
+            return
+        # CL-P1-04：不再要求 ``_hover``。重绘后新控件没收到 <Enter>，旧实现会把第一次
+        # 点击丢掉（客户体感「第一次点了没反应」）。拖出取消已由 <Leave> 清 ``_pressed``。
+        if was_pressed:
             self._on_click()
 
     def _on_click(self, _event: Any = None) -> None:
-        """幂等闸：``_busy`` 期间的重入直接丢弃（双击不再派发两个动作）。"""
-        if not self._enabled or self._busy or not callable(self.command):
+        """幂等闸：``_busy`` 期间的重入不再派发第二个动作，但**必须播报**。"""
+        if not self._enabled:
+            self._notify_disabled()
+            return
+        if self._busy:
+            self._notify_busy()
+            return
+        if not callable(self.command):
+            self._notify("这个按钮暂时没有接上动作，请点「刷新」或重开这一页。")
             return
         self._busy = True
         try:
             self.command()
         finally:
             self._busy = False
+
+    def _notify_disabled(self) -> None:
+        reason = self.disabled_reason.strip() or "当前条件下不可用（条件满足后会自动可点）。"
+        self._notify(reason)
+
+    def _notify_busy(self) -> None:
+        self._notify("正在处理，请稍候…（同一动作不会重复执行）")
+
+    def _notify(self, message: str) -> None:
+        """把「为什么没执行」交给页面播报；没有回调时只写事件日志，绝不静默。"""
+        callback = self._on_disabled
+        if callable(callback):
+            try:
+                callback(str(message))
+                return
+            except Exception:                      # pragma: no cover - 页面已销毁
+                pass
+        try:
+            from ..logging_setup import event
+            event("desktop.button.blocked", text=self.text, reason=str(message))
+        except Exception:                          # pragma: no cover - 日志不可用
+            pass
 
     def _on_enter(self, _event: Any = None) -> None:
         self._hover = True
@@ -705,6 +754,7 @@ class Button(tk.Canvas):
     def _on_leave(self, _event: Any = None) -> None:
         self._hover = False
         self._pressed = False             # 拖出按钮范围即视为取消按下
+        self._disabled_click = False
         self._redraw()
 
     # ── 绘制

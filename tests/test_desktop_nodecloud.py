@@ -293,7 +293,7 @@ def test_account_uses_profile_fields():
 def test_no_cloud_means_unavailable_not_zero():
     source = make_source(None)
     text = text_of("tasks", source)
-    assert UNAVAILABLE in text and "未登录节点" in text
+    assert UNAVAILABLE in text and "尚未注册节点" in text
     assert "0 条" not in text
 
 

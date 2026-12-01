@@ -26,11 +26,13 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from . import eip55
+
 __all__ = [
     "ACCESS_FILE", "AccessConfig", "AccessService", "FileAccessStore", "MemoryAccessStore",
     "PRICE_MODES", "RELOAD_DAEMON_DOWN", "RELOAD_FAILED", "RELOAD_OK", "RELOAD_UNSUPPORTED",
     "SaveResult", "default_access_path", "mask_address", "mask_secret", "validate_address",
-    "validate_url",
+    "validate_payout_address", "validate_url",
 ]
 
 #: 相对 ``$DJB_HOME`` 的配置文件位置
@@ -98,13 +100,36 @@ def validate_url(value: str, *, label: str) -> str:
 
 
 def validate_address(value: str) -> str:
-    """USDT 收款地址：支持 TRC20（T + 33 位 base58）与 EVM（0x + 40 hex）。"""
+    """USDT 收款地址（**读取兼容**）：支持 TRC20（T + 33 位 base58）与 EVM（0x + 40 hex）。
+
+    这条只服务「老配置还能读/能展示」；保存收款地址与提交云端走
+    :func:`validate_payout_address`（Polygon only，CL-P2-02）。
+    """
     text = str(value or "").strip()
     if not text:
         return ""
     if _TRC20.match(text) or _EVM.match(text):
         return text
     raise ValueError("USDT 收款地址格式不对：TRC20 应为 T 开头 34 位，EVM 应为 0x 开头 42 位")
+
+
+def validate_payout_address(value: str) -> str:
+    """**保存/提交**口径：只允许 Polygon（ERC20）``0x`` + 40 hex。
+
+    * TRC20 → 明确说「TRC20 暂不支持」，不再先让保存成功后到提交才拦；
+    * 混合大小写 → 本地做 EIP-55 校验（错 checksum 直接拒，不发给云端）；
+    * 全小写/全大写 → 无法校验 checksum，按合法处理并转成 checksum 规范形式；
+    * 空串原样返回（清空字段 / 「没动它」由调用方判）。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if _TRC20.match(text):
+        raise ValueError("USDT 收款地址只支持 Polygon（ERC20，0x 开头 42 位）；TRC20 暂不支持")
+    try:
+        return eip55.validate_evm_address(text)
+    except ValueError as exc:
+        raise ValueError("USDT 收款地址格式不对：" + str(exc)) from None
 
 
 # ─────────────────────────────────────────────────────────────── 模型

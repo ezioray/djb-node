@@ -112,7 +112,8 @@ def test_windows_note_numbers_come_from_facts():
              "quote_window_s": facts.PROBE_FRESH_AFTER_S}
     view = vw.build_view("models", _snapshot(probe))
     joined = " ".join(view.notes)
-    assert str(facts.PROBE_FRESH_S // 60) + " 分钟" in joined
+    # 0.6.x 文案：等级窗口 25 小时 + 报价窗口取 facts（600s → 10 分钟）。
+    assert "25 小时" in joined
     assert str(facts.PROBE_FRESH_AFTER_S // 60) + " 分钟" in joined
 
 

@@ -337,6 +337,9 @@ class DesktopApp:
         self._ia_order = nav_order(self._ia)
         self._ia_kickers = {key: nav_kicker(self._ia, key) for key in self._ia_order}
         self._nav_buttons: dict[str, Any] = {}
+        #: CL-P1-03（0.6.3）：本页动作按钮（action key → Button）。click smoke 与窗口级
+        #: 测试据此逐键点击，不再只验「Action.reason 非空」这种数据层契约。
+        self._action_buttons: dict[str, Any] = {}
         self._fields: dict[str, Any] = {}
         #: 密码框的「显示 / 隐藏」按钮（key → Button）：窗口级测试要点它验证真能切换
         self._reveal_buttons: dict[str, Any] = {}
@@ -884,25 +887,31 @@ class DesktopApp:
         # 鼠标目标 14px 字太小，客户会点不中。
         chevron = tk.Label(head, text="▸" if collapsed else "▾",
                            font=self._fonts.sans(kit.px("micro")),
-                           foreground=dual.color("muted_text"), background=ground, anchor="w")
+                           foreground=dual.color("muted_text"), background=ground, anchor="w",
+                           takefocus=1)
         chevron.pack(side="left", padx=(0, 4))
         self._nav_section_chevrons[section.key] = chevron
-        for widget in (head, chevron):
-            widget.bind("<Button-1>", lambda _event, name=section.key: self._toggle_nav_section(name))
-            try:
-                widget.configure(cursor="hand2")
-            except Exception:                          # pragma: no cover - 平台不支持
-                pass
-        tk.Label(head, text=section.micro, font=self._font_for(section.micro, kit.px("micro")),
-                 foreground=dual.color("muted_text"), background=ground,
-                 anchor="w").pack(side="left")
+        # CL-P1-01（0.6.3）：标题**文字**也是点击区。此前只绑了 head/chevron，Tk 的
+        # Label 不冒泡到父 Frame，客户点「共享」「收益」这些字完全没反应。整行可点的
+        # 承诺（14px 字太小）必须把文字本身接上，并补键盘 <Return>/<space>。
+        self._bind_nav_toggle(head, section.key)
+        self._bind_nav_toggle(chevron, section.key)
+        micro_label = tk.Label(head, text=section.micro,
+                               font=self._font_for(section.micro, kit.px("micro")),
+                               foreground=dual.color("muted_text"), background=ground,
+                               anchor="w", takefocus=1)
+        micro_label.pack(side="left")
+        self._bind_nav_toggle(micro_label, section.key)
         # R2.1 ⑤ 的副作用修正：微标中文化之后，有的分组 title 与 micro 是同一个词
         # （共享/运行/收益/接入/系统），旧布局会把同一句话并排画两遍（「共享 共享」）。
         # 相同就只画一次；不同（例如未来 title 更具体）仍然两段都画。
         if str(section.title).strip() and str(section.title).strip() != str(section.micro).strip():
-            tk.Label(head, text=section.title, font=self._fonts.sans(kit.px("micro")),
-                     foreground=dual.color("muted_text"), background=ground,
-                     anchor="w").pack(side="left", padx=(6, 0))
+            title_label = tk.Label(head, text=section.title,
+                                   font=self._fonts.sans(kit.px("micro")),
+                                   foreground=dual.color("muted_text"), background=ground,
+                                   anchor="w", takefocus=1)
+            title_label.pack(side="left", padx=(6, 0))
+            self._bind_nav_toggle(title_label, section.key)
         self._nav_section_headers[section.key] = head
         body = tk.Frame(self._nav_inner, background=ground)
         self._nav_section_bodies[section.key] = body
@@ -917,6 +926,22 @@ class DesktopApp:
             body.pack(fill="x")
 
     # ── D17：分组折叠（状态持久化在客户端偏好里，默认全展开）
+    def _bind_nav_toggle(self, widget: Any, key: str) -> Any:
+        """把分组头的任一块（整行 / 箭头 / 两个文字 Label）都接到同一个折叠开关。
+
+        Tk 的事件不会从子 Label 冒泡到父 Frame：只绑 ``head`` 等于只让标题右侧空白
+        可点（CL-P1-01 的根因）。这里四块共用同一个 handler，并补键盘可达。
+        """
+        widget.bind("<Button-1>", lambda _event, name=key: self._toggle_nav_section(name))
+        widget.bind("<Return>", lambda _event, name=key: self._toggle_nav_section(name))
+        widget.bind("<KP_Enter>", lambda _event, name=key: self._toggle_nav_section(name))
+        widget.bind("<space>", lambda _event, name=key: self._toggle_nav_section(name))
+        try:
+            widget.configure(cursor="hand2")
+        except Exception:                          # pragma: no cover - 平台不支持
+            pass
+        return widget
+
     def _toggle_nav_section(self, key: str) -> None:
         """点组标题：展开 ⇄ 折叠，并把新状态写回偏好（写不进去也照样折叠，不弹错）。"""
         self._set_nav_collapsed(key, key not in self._collapsed_sections)
@@ -1350,13 +1375,30 @@ class DesktopApp:
         except Exception:                            # pragma: no cover
             pass
 
+    def _reapply_pending_scroll(self) -> None:
+        """CL-P1-05：布局稳定前把客户原来的滚动比例再还一次（见 ``_restore_interaction_state``）。"""
+        pending = getattr(self, "_pending_scroll_restore", None)
+        if not pending:
+            return
+        canvas, fraction = pending
+        if canvas is not getattr(self, "_canvas", None):
+            self._pending_scroll_restore = None
+            return
+        try:
+            if canvas.winfo_exists():
+                canvas.yview_moveto(fraction)
+        except Exception:                            # pragma: no cover - 控件已销毁
+            self._pending_scroll_restore = None
+
     def _on_content_resize(self, _event=None) -> None:
         self._sync_content_width()                   # 内容请求宽变了：宽度重新收敛
         self._sync_scrollbar()
+        self._reapply_pending_scroll()
 
     def _on_canvas_resize(self, event) -> None:
         self._sync_content_width()                   # 画布宽变了：内容宽跟着收敛
         self._sync_scrollbar()
+        self._reapply_pending_scroll()
         width = int(getattr(event, "width", 0) or 0)
         if abs(width - getattr(self, "_rewrap_width", 0)) > 24:
             self._rewrap_width = width
@@ -2614,6 +2656,7 @@ class DesktopApp:
         self._vars.clear()
         self._reveal_buttons.clear()         # 按钮随旧控件销毁，不能留悬空引用
         self._entries.clear()
+        self._action_buttons.clear()         # CL-P1-03：动作按钮引用不能跨渲染残留
         #: 渲染时输入框里的初始文本（判「改过但没保存」用；自动刷新要给编辑让路）
         self._entry_initial = {}
         self._filter_widgets = []
@@ -2658,15 +2701,9 @@ class DesktopApp:
         row = tk.Frame(inner, background=ground)
         row.pack(anchor="w")
         for action in panel.actions:
-            button = kit.Button(row, action.label,
-                                (lambda key: (lambda: self._on_action(key)))(action.key),
-                                kind="primary" if action.primary else "ghost",
-                                ground=ground, px=kit.px("small"),
-                                height=kit.btn_height("lg" if action.primary else "md",
-                                                      scale=self._scale), pad=12,
-                                enabled=bool(action.enabled))
-            self._a11y_name(button, action.label)      # 引导卡的动作按钮同样要能念出来
-            button.pack(side="left", padx=(0, 8))
+            # CL-P2-03：引导卡不再直接构造 kit.Button —— 走 _render_action 才会带
+            # ``disabled_reason`` / ``on_disabled``，未来某步禁用时不会变成「灰按钮 + 零原因」。
+            self._render_action(row, action, ground=ground)
         self._onboarding_panel = card
 
     def _should_skip_render(self, view: View) -> bool:
@@ -2698,6 +2735,140 @@ class DesktopApp:
                 return False
         return True
 
+    def _capture_interaction_state(self) -> dict[str, Any]:
+        """CL-P1-05（0.6.3）：重画前记住「客户正在哪儿」。
+
+        只记**当前页**：焦点字段 + 光标位置、主表选中行 iid、内容滚动比例。
+        跨页切换不恢复（切页本来就要回顶部），同页刷新/动作后重画必须原样还回去。
+        """
+        # 新一版渲染开始：上一版还没执行的滚动补偿立即作废（别抢客户的新滚动）。
+        self._pending_scroll_restore = None
+        state: dict[str, Any] = {
+            "view_key": getattr(self, "_render_view_key", "") or "",
+            "focus_key": "",
+            "focus_index": None,
+            "selection": (),
+            "scroll": None,
+        }
+        try:
+            focused = self._root.focus_get()
+        except Exception:                              # pragma: no cover - 无窗口
+            focused = None
+        if focused is not None:
+            for key, entry in (getattr(self, "_entries", {}) or {}).items():
+                if entry is focused:
+                    state["focus_key"] = str(key)
+                    try:
+                        state["focus_index"] = int(entry.index("insert"))
+                    except Exception:              # pragma: no cover - 控件已销毁
+                        state["focus_index"] = None
+                    break
+        tree = getattr(self, "_tree", None)
+        if tree is not None:
+            try:
+                state["selection"] = tuple(str(iid) for iid in tree.selection())
+            except Exception:                      # pragma: no cover - 控件已销毁
+                state["selection"] = ()
+        canvas = getattr(self, "_canvas", None)
+        if canvas is not None:
+            try:
+                state["scroll"] = float(canvas.yview()[0])
+            except Exception:                      # pragma: no cover - 无窗口
+                state["scroll"] = None
+        return state
+
+    def _restore_interaction_state(self, state: Mapping[str, Any], view: View) -> None:
+        """把 :meth:`_capture_interaction_state` 记下的交互状态还回去。
+
+        行已不存在（列表变短/筛选变了）时**同时**清 controller 的选中，避免
+        「屏幕上看不到选中，动作却作用于上一行」（CL-P1-05 的最危险分支）。
+        """
+        if not state or str(state.get("view_key") or "") != str(view.key):
+            return
+        tree = getattr(self, "_tree", None)
+        selection = tuple(state.get("selection") or ())
+        if tree is not None:
+            try:
+                existing = set(str(iid) for iid in tree.get_children())
+            except Exception:                      # pragma: no cover - 控件已销毁
+                existing = set()
+            keep = tuple(iid for iid in selection if iid in existing)
+            if keep:
+                try:
+                    tree.selection_set(keep)
+                    self._on_row_select()          # selection_set 不保证发 <<TreeviewSelect>>
+                except Exception:                  # pragma: no cover - 控件已销毁
+                    keep = ()
+            if not keep:
+                try:
+                    self._controller.select_row(view.key, "")
+                except Exception:                  # pragma: no cover - 控制器异常
+                    pass
+        else:
+            # 本页没有主表：不留上一版（或上一页）的行选中给动作层。
+            try:
+                self._controller.select_row(view.key, "")
+            except Exception:                      # pragma: no cover - 控制器异常
+                pass
+        canvas = getattr(self, "_canvas", None)
+        scroll = state.get("scroll")
+        if canvas is not None and scroll is not None:
+            try:
+                fraction = max(0.0, min(1.0, float(scroll)))
+                self._root.update_idletasks()
+                canvas.yview_moveto(fraction)
+                # CL-P1-05：滚动条/详情抽屉的 grid/pack 在 idle 里才落定，落定后画布
+                # 会把「像素位置」重新折算成比例（raw/16 实测 0.209 → 0.089）。等布局
+                # 稳定后再按同一比例还一次，客户看到的才是原来那一段。
+                previous = getattr(self, "_scroll_restore_job", None)
+                if previous is not None:
+                    try:
+                        self._root.after_cancel(previous)
+                    except Exception:              # pragma: no cover - 已执行/已销毁
+                        pass
+
+                def _reapply() -> None:
+                    self._scroll_restore_job = None
+                    if getattr(self, "_canvas", None) is not canvas:
+                        return
+                    try:
+                        if canvas.winfo_exists():
+                            canvas.yview_moveto(fraction)
+                    except Exception:              # pragma: no cover - 控件已销毁
+                        pass
+
+                self._scroll_restore_job = self._root.after_idle(_reapply)
+                # 内容高度在 root.update() 里会先缩后涨（滚动条/详情抽屉），缩小时
+                # Tk 会把滚动位置钳到底部；只靠 after_idle 还不够。短暂记住目标比例，
+                # 让随后的 <Configure> 再还一次，等布局稳定后自动失效。
+                if fraction > 0.001:               # 0 不需要补偿，也别抢客户随后的滚动
+                    self._pending_scroll_restore = (canvas, fraction)
+                previous_clear = getattr(self, "_pending_scroll_clear_job", None)
+                if previous_clear is not None:
+                    try:
+                        self._root.after_cancel(previous_clear)
+                    except Exception:              # pragma: no cover
+                        pass
+
+                def _clear_pending() -> None:
+                    self._pending_scroll_clear_job = None
+                    self._pending_scroll_restore = None
+
+                self._pending_scroll_clear_job = self._root.after(300, _clear_pending)
+            except Exception:                      # pragma: no cover - 无窗口
+                pass
+        focus_key = str(state.get("focus_key") or "")
+        if focus_key and not view.focus_field:
+            entry = (getattr(self, "_entries", {}) or {}).get(focus_key)
+            if entry is not None:
+                try:
+                    entry.focus_set()
+                    index = state.get("focus_index")
+                    if index is not None:
+                        entry.icursor(int(index))
+                except Exception:                  # pragma: no cover - 控件已销毁
+                    pass
+
     def _render(self, view: View, *, force: bool = False) -> None:
         """按视图能力分派：带 hero/chart/rail 的（总览）走设计样双列，其余走通用卡片版面。
 
@@ -2713,6 +2884,7 @@ class DesktopApp:
             return
         self._force_next_render = False
         view = patched
+        state = self._capture_interaction_state()    # CL-P1-05：先记焦点/选中/滚动
         self._remember_form_values()                 # F2：先把客户已经打好的字留住
         self._last_view = view
         self._render_view_key = view.key
@@ -2755,9 +2927,10 @@ class DesktopApp:
         self._in_render = False
         self._sync_content_width()                   # B4：内容重排后把宽度钉回画布宽
         self._sync_auth_banner()                     # R2.1 ①：401 → 顶部横幅
+        self._restore_interaction_state(state, view) # CL-P1-05：同页重画还回焦点/选中/滚动
         self._refresh_a11y(view)                     # 读屏树跟着这一版数据走（不发焦点事件）
         if view.focus_field:
-            self._focus_field(view.focus_field)
+            self._focus_field(view.focus_field)      # 字段错误优先于普通焦点恢复
 
     def _wrap(self, label: Any) -> Any:
         """登记一个「按窗口宽度换行」的文本控件（窗口变宽变窄时统一重算，只改 wraplength）。"""
@@ -3353,7 +3526,10 @@ class DesktopApp:
         size = "lg" if action.primary else "md"
         button = kit.Button(parent, action.label, target, kind=kind, ground=base,
                             px=kit.px("small"), height=kit.btn_height(size, scale=self._scale),
-                            pad=12, enabled=action.enabled)
+                            pad=12, enabled=action.enabled,
+                            disabled_reason=(action.reason or "当前条件下不可用（条件满足后会自动可点）"),
+                            on_disabled=self._disabled_feedback)
+        self._action_buttons[action.key] = button
         self._a11y_name(button, action.label if action.enabled
                         else action.label + "（不可用：" + (action.reason or "条件不满足") + "）")
         button.pack(side="left", padx=(0, 8))
@@ -4228,12 +4404,47 @@ class DesktopApp:
             return False
 
     def _copy(self, text: str) -> None:
-        self.copy_text(text)
+        """右键菜单复制：成功/失败都必须有一句话（CL-P2-01）。
+
+        旧实现只调 ``copy_text()`` 并忽略返回值，剪贴板被占用时客户看到的是「点了没反应」。
+        """
+        if not str(text or ""):
+            self._toast("没有可复制的内容（这一行是空的）", ok=False)
+            return
+        if self.copy_text(text):
+            self._toast("已复制到剪贴板。", ok=True)
+        else:
+            self._toast("复制失败：剪贴板写入被拒绝（可能有别的程序占着剪贴板），请再点一次",
+                        ok=False)
 
     def _open_dir(self, path: str) -> None:
-        """只做「显示路径」：不自动调用系统文件管理器（避免在无桌面环境弹错）。"""
-        if path:
-            self._toast("日志目录：" + path, ok=True)
+        """打开日志目录：Windows 用 Explorer；打不开就把路径留下并说明（CL-P2-04）。
+
+        旧实现只把路径写进状态栏，按钮写着「打开日志目录」却不打开——客户以为没反应。
+        非 Windows（测试/无桌面）不强行拉起文件管理器，保留路径提示，行为与文案不矛盾。
+        """
+        text = str(path or "").strip()
+        if not text:
+            self._toast("打开失败：日志路径未知（先运行一次客户端生成日志）", ok=False)
+            return
+        opened = False
+        error = ""
+        if os.name == "nt":
+            opener = getattr(os, "startfile", None)
+            if callable(opener):
+                try:
+                    opener(text)
+                    opened = True
+                except OSError as exc:
+                    error = type(exc).__name__
+                except Exception as exc:               # noqa: BLE001 - 系统关联坏了
+                    error = type(exc).__name__
+        if opened:
+            self._toast("已打开日志目录：" + text, ok=True)
+        elif error:
+            self._toast("打不开日志目录（" + error + "）：" + text, ok=False)
+        else:
+            self._toast("日志目录：" + text + "（当前系统不自动打开，请手动打开）", ok=True)
 
     def _ask_bind_code(self) -> str | None:
         """一次性绑定码输入框（模态；Esc/取消返回 None，不执行任何命令）。"""
@@ -4312,6 +4523,18 @@ class DesktopApp:
         except Exception:                              # pragma: no cover - 无显示/已销毁
             return
 
+    def _disabled_feedback(self, message: str) -> None:
+        """置灰/忙态点击的统一播报入口（CL-P1-02）。
+
+        只写状态条（失败样式会粘住），不改按钮状态、不执行命令；客户因此总能得到
+        「为什么没执行 / 下一步是什么」的一句话，而不是点到一块沉默的画布。
+        """
+        text = str(message or "").strip() or "当前条件下不可用（条件满足后会自动可点）。"
+        try:
+            self._toast(text, ok=False)
+        except Exception:                          # pragma: no cover - 窗口已销毁
+            pass
+
     def _toast(self, message: str, *, ok: bool = True) -> None:
         """状态条播报一句话；**失败要粘住**（D4）。
 
@@ -4388,13 +4611,20 @@ class DesktopApp:
             choice[0] = True
             window.destroy()
 
-        ttk.Button(bar, text="确认执行并回读", style="Primary.TButton",
-                   command=accept).pack(side="right")
+        ok_button = ttk.Button(bar, text="确认执行并回读", style="Primary.TButton",
+                               command=accept)
+        ok_button.pack(side="right")
         cancel = ttk.Button(bar, text="取消 / Esc", command=window.destroy)
         cancel.pack(side="left")
         cancel.focus_set()
         window.bind("<Escape>", lambda _e: window.destroy())
-        window.bind("<Return>", lambda _e: accept())
+        # CL-P1-06（0.6.3）：**删掉 Toplevel 级 <Return>**。它盖过子控件，焦点明明在
+        # 「取消 / Esc」上，按 Enter 却执行确认（access.reset_node / logout / 真发报价
+        # 都走这里）。Enter 只跟焦点走：确认按钮 = 执行；取消按钮 = 取消（关窗返回 False）。
+        ok_button.bind("<Return>", lambda _e: accept())
+        ok_button.bind("<KP_Enter>", lambda _e: accept())
+        cancel.bind("<Return>", lambda _e: window.destroy())
+        cancel.bind("<KP_Enter>", lambda _e: window.destroy())
         window.grab_set()
         self._root.wait_window(window)
         return choice[0]
@@ -4445,6 +4675,16 @@ class DesktopApp:
             self._a11y = None
         self._cancel_auto_refresh()          # 自动刷新不许在关窗后继续排下一次
         self._cancel_fade()                  # 淡入/主题渐变的 after 也要取消：
+        for name in ("_scroll_restore_job", "_pending_scroll_clear_job"):
+            job = getattr(self, name, None)
+            if job is None:
+                continue
+            try:
+                self._root.after_cancel(job)
+            except Exception:                    # pragma: no cover - 已执行/已销毁
+                pass
+            setattr(self, name, None)
+        self._pending_scroll_restore = None
         # 不然销毁窗口时 Tk 会对着已消失的 lambda 打一行「invalid command name」
         # （只是 stderr 噪音，但会把真实测试输出搞脏——0.3.7 起就有的收场缺口）
         for name in ("_refresh_worker", "_payout_worker", "_update_worker", "_probe_worker",

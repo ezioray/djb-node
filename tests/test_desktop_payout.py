@@ -21,8 +21,11 @@ from urllib.parse import urlparse
 
 import pytest
 
+from djb_node.desktop import access as access_mod
+from djb_node.desktop import eip55
 from djb_node.desktop import payout as po
 from djb_node.desktop.controller import DesktopController
+from djb_node.desktop.access import AccessService, MemoryAccessStore
 from djb_node.desktop.datasource import FakeDataSource, LocalDataSource, ProviderError
 from djb_node.desktop.nodecloud import NodeCloudClient
 from djb_node.httpclient import HttpResponse
@@ -375,14 +378,59 @@ def test_action_blocks_bad_format_before_network(tmp_path):
 def test_action_uses_draft_then_saved_config(tmp_path):
     cloud = CloudStub()
     controller = _controller(tmp_path, cloud, {"usdt_address": EVM})
-    result = controller.action("access.submit_payout")
+    # CL-P1-07（0.6.3）：资金相邻动作必须先过二次确认；无 confirm 一律不产生 payout_submit。
+    cancelled = controller.action("access.submit_payout")
+    assert cancelled.ok is False and cancelled.effect == "cancelled"
+    assert cloud.submitted == []
+    result = controller.action("access.submit_payout", confirm=lambda _m: True)
     assert result.ok is True and result.effect == "payout_submit"
-    assert result.payload == EVM                  # 渲染层据此派发 worker
+    assert result.payload.lower() == EVM.lower()  # 渲染层据此派发 worker（EIP-55 规范化）
     assert cloud.submitted == []                  # 动作本身**不**发请求（非阻塞）
 
     saved = _controller(tmp_path, cloud)
     assert saved.payout_address() == ""           # 没草稿也没配置 → 空
     assert "先填" in saved.action("access.submit_payout").message
+
+
+def test_action_confirmation_shows_full_address_chain_and_cooldown(tmp_path):
+    """CL-P1-07：确认框必须能核对**完整地址 + 链 + 冷却**，取消则一个字都不发。"""
+    cloud = CloudStub()
+    controller = _controller(tmp_path, cloud, {"usdt_address": EVM.lower()})
+    canonical = access_mod.validate_payout_address(EVM)
+    seen: list[str] = []
+    result = controller.action("access.submit_payout",
+                               confirm=lambda message: seen.append(message) or False)
+    assert result.ok is False and result.effect == "cancelled"
+    assert cloud.submitted == []
+    assert seen, "没有弹确认框就直接取消了"
+    assert canonical in seen[0], "确认框里没有完整地址（客户无法核对）"
+    assert "Polygon" in seen[0] and "72 小时" in seen[0] and "24 小时" in seen[0]
+
+
+def test_action_rejects_bad_eip55_checksum_before_network(tmp_path):
+    """混合大小写写错 → 本机拦下（CL-P1-07 / P2-02），不发云端。"""
+    cloud = CloudStub()
+    stem = EVM[2:]
+    index = next(i for i, ch in enumerate(stem) if ch.isalpha())
+    mixed = "0x" + stem[:index] + stem[index].upper() + stem[index + 1:]
+    assert not eip55.is_checksum_address(mixed), "测试地址构造失败：它居然是合法 checksum"
+    controller = _controller(tmp_path, cloud, {"usdt_address": mixed})
+    result = controller.action("access.submit_payout")
+    assert result.ok is False and "EIP-55" in result.message
+    assert cloud.submitted == []
+
+
+def test_save_rejects_trc20_draft_before_writing(tmp_path):
+    """CL-P2-02：TRC20 在**保存**阶段就拒绝，不再「先保存成功、提交才被拦」。"""
+    store = MemoryAccessStore()
+    controller = _controller(tmp_path, CloudStub())
+    controller.access = AccessService(store)
+    controller.drafts["usdt_address"] = TRC20
+    result = controller.action("access.save")
+    assert result.ok is False
+    assert "TRC20 暂不支持" in result.message
+    assert "usdt_address" in result.fields
+    assert store.saves == 0, "校验失败仍写了配置文件"
 
 
 def test_submit_reports_failure_without_changing_address(tmp_path):
@@ -655,3 +703,15 @@ def test_real_tk_access_page_folds_advanced_and_never_prefills_mask():
             root.destroy()
         except Exception:                        # pragma: no cover
             pass
+
+
+def test_old_trc20_config_can_still_save_other_fields(tmp_path):
+    """CL-P2-02 的读取兼容：老配置里的 TRC20 不因“保存其它字段”被误拦。"""
+    store = MemoryAccessStore(access_mod.AccessConfig(usdt_address=TRC20))
+    controller = _controller(tmp_path, CloudStub())
+    controller.access = AccessService(store)
+    controller.drafts["agent_downlink_url"] = "http://127.0.0.1:1717/agent"
+    result = controller.action("access.save")
+    assert store.saves == 1, result.message
+    assert "TRC20 暂不支持" not in result.message
+    assert store.load().usdt_address == TRC20

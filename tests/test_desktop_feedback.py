@@ -121,21 +121,28 @@ def test_self_reporting_effects_do_not_double_toast():
         app._open_dir = lambda _path: None       # noqa: SLF001
         app._start_payout_submit = lambda *_a, **_k: None   # noqa: SLF001
         app._apply_update = lambda *_a, **_k: None          # noqa: SLF001
+        app._start_bid_report = lambda *_a, **_k: None      # noqa: SLF001
+        app._apply_probe = lambda *_a, **_k: None           # noqa: SLF001
         app._on_action("account.open_web" if effect == "open_url" else "logs.open_dir")
         assert status.text == "", effect + " 被播报了两次（会盖掉「打不开」的差别）"
 
 
 # ───────────────────────────── G1-2（RC14 P0）：2FA 真入口 + 链接协议校验
-def test_2fa_action_is_disabled_with_a_reason_and_has_a_real_entry():
-    """禁用态 + 灰字原因 + 旁边一颗**真能点**的按钮（旧实现：可点 → 只回「暂不可用」）。"""
+def test_2fa_has_a_real_console_entry_and_no_fake_local_toggle():
+    """0.5.29 F48 起客户端不再提供本机 2FA 开关：只留**真能点**的控制台入口 + 状态字段。
+
+    旧测试还断言 ``account.enable_2fa``（已删）——它红了整个 12 月，属于「测试陈旧」，
+    不是产品回归（见 DEV-HO-20261201-01 §4.1 / CL-P1-03）。
+    """
     from djb_node.desktop.views import build_view
 
     view = build_view("account", desktop_app.demo_snapshot())
     actions = {action.key: action for action in view.actions}
-    assert actions["account.enable_2fa"].enabled is False
-    assert "网页控制台" in actions["account.enable_2fa"].reason
+    assert "account.enable_2fa" not in actions, "本机 2FA 开关已删，不许再假装能开"
     entry = actions["account.open_2fa_page"]
     assert entry.enabled is True and "2FA" in entry.label
+    fields = {field.key: field for field in view.fields}
+    assert "twofa" in fields and "已开启" in str(fields["twofa"].value)
 
 
 def test_open_url_refuses_non_http_schemes(monkeypatch):

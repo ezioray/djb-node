@@ -223,9 +223,10 @@ def test_models_page_counts_and_probe_action():
     assert cards["可公告"] == "1 个" and cards["从未探测"] == "1 个"
     actions = {action.key: action for action in view.actions}
     assert actions["probe.run"].enabled is True
-    # 两个新鲜窗口的数字只能来自 facts（900 / 600）
-    assert any("15 分钟内" in note for note in view.notes)
-    assert any("10 分钟内" in note for note in view.notes)
+    # 0.6.x 文案：等级窗口 25 小时；报价窗口取 facts（600s → 10 分钟）。
+    joined = " ".join(view.notes)
+    assert "25 小时" in joined
+    assert "10 分钟窗口" in joined
 
 
 def test_models_page_without_upstreams_says_where_to_start():

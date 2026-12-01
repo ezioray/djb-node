@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .access import (RELOAD_DAEMON_DOWN, RELOAD_FAILED, RELOAD_OK, RELOAD_UNSUPPORTED,
                      AccessConfig, AccessService, FileAccessStore, SaveResult, mask_secret,
-                     validate_address)
+                     validate_address, validate_payout_address)
 from .datasource import (LOG_LEVELS, SECTIONS, DataSource, LocalDataSource, ProviderError,
                          Snapshot, Unavailable, benchmark)
 from .views import (BIND_RECOVER_FAILED_TEMPLATE, BIND_RECOVER_RETRY_LABEL,
@@ -610,6 +610,20 @@ class DesktopController:
         return self.access
 
     def save_access(self) -> ActionResult:
+        # CL-P2-02（0.6.3）：保存收款地址与提交统一到 Polygon 口径。老配置**读取**仍兼容
+        # TRC20（validate_address），但客户一旦在本页填写/改动地址，保存阶段就拒绝
+        # TRC20 与错误 checksum，不再「先保存成功、提交才被拦」。
+        draft = str(self.drafts.get("usdt_address") or "").strip()
+        saved = str(self._service().load().usdt_address or "").strip()
+        if draft and draft != saved:
+            # 只校验**这次改动**：老配置里的 TRC20 仍可读、可继续保存其它字段；
+            # 客户真把地址填成 TRC20/错 checksum 时才在保存阶段拦。
+            try:
+                self.drafts["usdt_address"] = validate_payout_address(draft)
+            except ValueError as exc:
+                return ActionResult("保存失败：" + str(exc) + "（配置未改动）", ok=False,
+                                    effect="access",
+                                    fields={"usdt_address": str(exc)})
         config, warnings = self._config_for_save()
         result: SaveResult = self._service().save(config)
         if result.saved and result.readback_ok:
@@ -785,7 +799,8 @@ class DesktopController:
             return ActionResult("暂不可用（先填 USDT 收款地址，再点「提交到云端」）", ok=False,
                                 fields={"usdt_address": "先填 USDT 收款地址（Polygon，0x 开头 42 位）"})
         try:
-            address = validate_address(address)        # 格式（TRC20 / EVM 都认，老配置兼容）
+            # CL-P1-07 / CL-P2-02：保存/提交同一个 Polygon 口径；混合大小写做 EIP-55。
+            address = validate_payout_address(address)
         except ValueError as exc:
             # RC15-039 #1：地址错误写在**地址字段下方**（本页内可见），不只落状态栏
             return ActionResult("提交失败：" + str(exc) + "（未发送到云端）", ok=False,
@@ -796,6 +811,15 @@ class DesktopController:
                                 fields={"usdt_address": blocked})
         if not callable(getattr(self.source, "submit_payout_address", None)):
             return ActionResult("暂不可用（当前数据源不支持提交收款地址）；地址未变更。", ok=False)
+        # CL-P1-07：资金相邻动作必须二次确认——完整地址 + 链 + 冷却，确认前不产生
+        # payout_submit、不写日志。确认框由 app._confirm 提供；无 confirm 一律拒绝。
+        message = ("请再核对一遍 USDT 收款地址（提交后进入云端审核；地址变更后有 72 小时出款冷却，"
+                   "24 小时内不能再次修改）："
+                   "\n\n" + address
+                   + "\n\n链：Polygon PoS / ERC20\n"
+                   "地址填错会导致收款丢失。现在提交？")
+        if not callable(confirm) or not confirm(message):
+            return ActionResult("已取消提交（地址未变更）。", ok=False, effect="cancelled")
         return ActionResult("正在提交收款地址到云端…（可以继续操作）",
                             effect="payout_submit", payload=address)
 
@@ -817,6 +841,10 @@ class DesktopController:
         """
         from . import payout as payout_mod
 
+        try:
+            address = validate_payout_address(address)   # 防御：调用方绕过动作直接调
+        except ValueError as exc:
+            return ActionResult("提交失败：" + str(exc) + "（未发送到云端）", ok=False)
         blocked = payout_mod.submit_blocker(address)
         if blocked:
             return ActionResult("提交失败：" + blocked + "（未发送到云端）", ok=False)
