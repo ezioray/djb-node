@@ -306,7 +306,9 @@ def test_no_rowheight_literal_left_in_the_renderer():
         source = inspect.getsource(module)
         assert "rowheight=26" not in source
         assert "rowheight=28" not in source
-    app_source = pathlib.Path(ui_kit.__file__).with_name("app.py").read_text()
+    # Windows 默认 locale 是 GBK；app.py 是 UTF-8，必须显式编码，
+    # 否则 RDP/GBK 控制台会 UnicodeDecodeError（桥接会话因 PYTHONUTF8 才没暴露）。
+    app_source = pathlib.Path(ui_kit.__file__).with_name("app.py").read_text(encoding="utf-8")
     assert "rowheight=self._px(26)" not in app_source
     assert "rowheight=self._px(28)" not in app_source
     assert "rowheight=kit.table_rowheight(self._scale)" in app_source

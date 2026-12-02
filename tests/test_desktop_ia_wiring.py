@@ -169,7 +169,7 @@ def test_unknown_key_keeps_the_0_3_4_behaviour():
 # ── 单一数据源守门
 def test_app_no_longer_reads_the_legacy_nav_table():
     """侧栏不许再读 ``views.NAV_SECTIONS``（回滚表只准经 ``ia`` 生效）。"""
-    tree = ast.parse(APP_SOURCE.read_text())
+    tree = ast.parse(APP_SOURCE.read_text(encoding="utf-8"))
     names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
     names |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
     assert "NAV_SECTIONS" not in names
