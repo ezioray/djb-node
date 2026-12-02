@@ -264,7 +264,8 @@ def test_prefs_round_trip_is_private_and_only_holds_the_theme(tmp_path):
     assert path.name == theme.PREFS_FILE
     assert theme.load(tmp_path) == "night"
     assert theme.load(tmp_path) == "night"
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload == {"theme": "night"}                # 只有主题名，没有任何凭据
     assert theme.save("day", tmp_path) == path

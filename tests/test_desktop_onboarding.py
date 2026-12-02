@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 
 import pytest
@@ -23,7 +24,7 @@ from djb_node.desktop import views as vw
 
 # ─────────────────────────────────────────────── 状态机（不碰 Tk、不碰网络）
 def test_state_file_path_and_shape_match_the_design():
-    assert onb_mod.state_path("/h") == "/h/desktop/onboarding.json"
+    assert onb_mod.state_path("/h") == os.path.join("/h", "desktop", "onboarding.json")
     state = onb_mod.OnboardingState()
     assert state.should_show() is True                     # 全新机器：该出现
     assert set(state.as_dict()) == {"version", "started_at", "completed_at",
@@ -47,7 +48,8 @@ def test_state_file_is_0600(tmp_path):
     store = onb_mod.OnboardingStore(tmp_path)
     store.skip_all()
     mode = (tmp_path / "desktop" / "onboarding.json").stat().st_mode & 0o777
-    assert mode == 0o600, oct(mode)
+    if os.name != "nt":
+        assert mode == 0o600, oct(mode)
 
 
 def test_skip_all_marks_dismissed_and_hides_the_panel(tmp_path):

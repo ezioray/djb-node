@@ -2198,8 +2198,11 @@ class DesktopController:
         try:
             path = Path(str(target))
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            written = path.read_text(encoding="utf-8").splitlines()
+            # Windows 的文本模式会把 \n 再翻成 \r\n；text 里已经是 \r\n，
+            # 不关掉就会变成 \r\r\n，回读 splitlines() 多数出空行（真机 2 行→5 行）。
+            with path.open("w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+            written = path.read_bytes().decode("utf-8").splitlines()
         except OSError as exc:
             return ActionResult("导出失败（" + type(exc).__name__ + "）；未生成完整文件。", ok=False)
         counted = max(0, len(written) - 1)

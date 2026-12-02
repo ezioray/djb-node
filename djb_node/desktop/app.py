@@ -3007,6 +3007,9 @@ class DesktopApp:
     #: 与 ::test_real_tk_access_page_folds_advanced_and_never_prefills_mask（修前会挂死）。
     #: 策略：**变窄立刻跟**（保证不裁字），变宽按 24px 步进（抖动吃掉，最多多折一行）。
     WRAP_GROW_STEP = 24
+    #: 换行宽相对控件实宽的预留（px）：X11 边框 2px，Windows Tk Label 内边距还要多 4px，
+    #: 统一留 8px，避免真机出现「需要 390px、只有 386px」的尾巴裁切。
+    WRAP_PAD = 8
 
     def _fit_wrap(self, label: Any, width: int | None = None) -> None:
         """把单条 label 的换行宽钳到它实际分到的宽度（变窄立刻跟、变宽按步进）。"""
@@ -3014,7 +3017,7 @@ class DesktopApp:
             span = int(label.winfo_width() if width is None else width)
         except Exception:                            # pragma: no cover - 控件已销毁
             return
-        span -= 2
+        span -= self.WRAP_PAD
         if span < 80:
             return
         try:

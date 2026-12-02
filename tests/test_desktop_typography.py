@@ -188,18 +188,31 @@ def test_resolved_sans_family_carries_cjk_when_the_system_has_any():
 
 @needs_tk
 def test_fallback_lands_on_a_cjk_family_when_the_chain_is_absent(monkeypatch):
-    """端到端兜底：把系统字库换成一个只有日文版 CJK 的列表，正文族必须落到它身上。"""
+    """端到端兜底：链上一个 CJK 族都没有时，正文族必须落到系统里真实存在的 CJK 族。
+
+    真机坑（Windows 11 / Tk 8.6）：原用例硬写 Noto Sans CJK JP，但 Windows 没装 Noto；
+    假 families 列表能让 ``sans_family`` 返回 Noto，Tk 实际却回退到宋体。
+    改为从本机真实 families 里挑一个**不在链上**的 CJK 族，既测兜底又可证伪。
+    """
     import tkinter.font as tkfont_module
 
-    from djb_node.desktop import ui_kit
+    from djb_node.desktop import ui_geom, ui_kit
 
     root = _new_root()
+    available = tuple(tkfont_module.families(root))
+    chain = {name.casefold() for name in ui_geom.sans_chain(ui_geom.platform_key())}
+    cjk = next((name for name in available
+                if ui_geom.looks_like_cjk_family(name)
+                and name.casefold() not in chain), None)
+    if not cjk:
+        root.destroy()
+        pytest.skip("本机没有可用的「非链上」CJK 族，无法构造兜底场景")
     monkeypatch.setattr(tkfont_module, "families",
-                        lambda *a, **k: ("DejaVu Sans Mono", "Noto Sans CJK JP"))
+                        lambda *a, **k: ("DejaVu Sans Mono", cjk))
     try:
         fonts = ui_kit.Fonts(root)
-        assert fonts.sans_family == "Noto Sans CJK JP"
-        assert fonts.sans(13).actual("family") == "Noto Sans CJK JP"
+        assert fonts.sans_family == cjk
+        assert fonts.sans(13).actual("family").casefold() == cjk.casefold()
     finally:
         root.destroy()
 
@@ -294,8 +307,15 @@ def test_treeview_row_holds_the_glyphs_without_clipping():
         tree.heading("#0", text="收据")
         tree.insert("", "end", iid="i1", text="rcpt_0001", values=("1,500",))
         tree.pack(fill="both", expand=True)
-        root.update_idletasks()
-        x, y, width, height = tree.bbox("i1")
+        root.geometry("360x220")
+        root.deiconify()
+        root.update()
+        tree.see("i1")
+        root.update()
+        bbox = tree.bbox("i1")
+        if not bbox:
+            pytest.skip("Windows Tk 未映射时 bbox 为空，无法测量行高")
+        x, y, width, height = bbox
         assert height == row, (height, row)            # 项高 == 行高：没被压扁
         assert width > 0 and tree.identify_row(y + 1) == "i1"   # 行内可命中，没裁掉
         assert tree.identify_column(x + width - 2) in ("#1", "#0")

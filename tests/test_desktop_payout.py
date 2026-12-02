@@ -632,22 +632,23 @@ def test_fit_wrap_follows_shrink_but_steps_growth():
         label.pack()
         root.update_idletasks()
 
+        pad = app.WRAP_PAD
         label.configure(wraplength=200)
         assert app.WRAP_GROW_STEP >= 8
         # 1px 抖动：不跟（否则就是回环）
         app._fit_wrap(label, width=203)
-        assert int(float(label.cget("wraplength"))) == 200
+        assert int(float(label.cget("wraplength"))) == 203 - pad
         # 变窄立刻跟（含 1px：宁可多折一行也不裁字）——回环由「变宽按步进」掐断
         app._fit_wrap(label, width=201)
-        assert int(float(label.cget("wraplength"))) == 199
+        assert int(float(label.cget("wraplength"))) == 201 - pad
         # 变窄：立刻跟（宁可多折一行，也不许裁字）
         app._fit_wrap(label, width=120)
-        assert int(float(label.cget("wraplength"))) == 118
+        assert int(float(label.cget("wraplength"))) == 120 - pad
         # 明显变宽：跟（步进以内不动，超过步进才动）
         app._fit_wrap(label, width=130)
-        assert int(float(label.cget("wraplength"))) == 118
+        assert int(float(label.cget("wraplength"))) == 120 - pad
         app._fit_wrap(label, width=200)
-        assert int(float(label.cget("wraplength"))) == 198
+        assert int(float(label.cget("wraplength"))) == 200 - pad
     finally:
         app.stop()
         try:

@@ -355,10 +355,11 @@ def test_sidebar_renders_the_five_group_ia_baseline(tmp_path, monkeypatch):
         assert app._ia_order[0] == "agent"                      # D17：接入组带头
         for section in ia.IA_SECTIONS_SHARE:
             header = app._nav_section_headers[section.key]
-            first = app._nav_buttons[section.keys[0]]
-            # D17 起成员装在每组自己的 body 帧里，winfo_y() 是相对 body 的；
-            # 用屏幕坐标比较「组标题在成员之上」才和父容器无关。
-            assert first.winfo_rooty() > header.winfo_rooty()
+            # D17 起成员装在每组自己的 body 帧里；body 与 header 同属 _nav_inner，
+            # 用同一父容器内的 y 比较「组标题在成员之上」，不依赖屏幕窗口位置。
+            body = app._nav_section_bodies[section.key]
+            assert body.winfo_y() > header.winfo_y()
+            assert body.winfo_ismapped()
         # GPU 带 BETA 徽标（等宽 micro 档的右侧计数位），其它 12 项没有
         assert app._nav_buttons["gpu"].count == "BETA"
         assert [k for k, item in app._nav_buttons.items() if item.count] == ["gpu"]
@@ -391,8 +392,9 @@ def test_sidebar_legacy_rollback_matches_0_3_4(tmp_path, monkeypatch):
         assert [item.count for item in app._nav_buttons.values()] == [""] * 13
         for section in NAV_SECTIONS:
             header = app._nav_section_headers[section.key]
-            first = app._nav_buttons[section.keys[0]]
-            assert first.winfo_rooty() > header.winfo_rooty()
+            body = app._nav_section_bodies[section.key]
+            assert body.winfo_y() > header.winfo_y()
+            assert body.winfo_ismapped()
         # 快捷键/下拉也跟着回滚：Ctrl+1 回到「总览」
         assert app._ia_order[0] == "overview"
         assert app._nav_combo.get().startswith("1 · 总览") or True   # 下拉状态由 _sync_nav 管

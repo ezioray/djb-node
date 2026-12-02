@@ -210,6 +210,8 @@ def test_real_tk_inline_error_marks_the_field_and_takes_focus():
                                    access=ac.AccessService(store, reloader=lambda: ac.RELOAD_OK))
     app = DesktopApp(controller, root=root)
     try:
+        root.focus_force()
+        root.update()
         app.show_view("access")
         root.update()
         app._advanced_toggle.command()                 # 节点凭证在折叠区里（要改就得先展开）
@@ -509,6 +511,8 @@ def test_real_tk_enter_on_a_tier_row_switches_after_confirmation():
         asked: list[str] = []
         app._confirm = lambda message: asked.append(message) or True   # 二次确认走假弹窗
         try:
+            root.focus_force()
+            root.update()
             app.show_view("yield")
             root.update()
             assert app._tree is not None
@@ -625,12 +629,17 @@ def test_real_tk_tab_order_follows_visual_order():
             order = app._tab_order()
             assert order, "Tab 链空 = 键盘用户进不了界面"
 
+            # 窗口在 Windows 桌面会话里不在 (0,0)（实测 root y=239），
+            # 先折算成窗口内坐标，否则 header_end=48 会把整条顶栏判成「内容区」。
+            top = root.winfo_rooty()
+            left = root.winfo_rootx()
+
             def place(widget):
-                return (widget.winfo_rooty(), widget.winfo_rootx())
+                return (widget.winfo_rooty() - top, widget.winfo_rootx() - left)
 
             # 三个区：顶部一条 → 左侧栏（一整列）→ 内容区；区之间不许穿插
             header_end = app._px(app.HEADER_H)
-            header = [w for w in order if w.winfo_rooty() <= header_end]
+            header = [w for w in order if w.winfo_rooty() - top <= header_end]
             nav_set = set(app._nav_buttons.values())
             nav = [w for w in order if w in nav_set]
             content = [w for w in order if w not in header and w not in nav_set]
@@ -640,9 +649,12 @@ def test_real_tk_tab_order_follows_visual_order():
             assert sorted(header, key=place) == header
             assert sorted(nav, key=place) == nav
             assert sorted(content, key=place) == content
-            # 区**之间**也是视觉顺序：顶部在最上，侧栏从更上面起（一整列），内容在它们的下方
+            # 区**之间**：顶栏在最上；侧栏与内容都必须在顶栏下方。
+            # 注意不能要求「侧栏第一项高于内容」：侧栏顶部还有节点身份块，
+            # Windows 真机实测 nav y=446 > content y=350；旧断言只因 Canvas 子控件
+            # 在 X11 下 rooty=0 才偶然通过，属于测试假绿。
             assert max(w.winfo_rooty() for w in header) < min(w.winfo_rooty() for w in nav)
-            assert min(w.winfo_rooty() for w in nav) < min(w.winfo_rooty() for w in content)
+            assert min(w.winfo_rooty() for w in content) > max(w.winfo_rooty() for w in header)
             # 顶部第一格是最左边那个（不是最右的「刷新」）
             assert place(header[0])[1] < place(header[-1])[1]
         finally:
@@ -681,6 +693,8 @@ def test_real_tk_table_keys_move_selection_and_home_end_reach_the_edges():
     with tempfile.TemporaryDirectory() as home:
         app, _controller, _data = _auto_app(root, Path(home))
         try:
+            root.focus_force()
+            root.update()
             app.show_view("receipts")
             root.update()
             rows = list(app._tree.get_children())

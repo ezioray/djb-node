@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+import os
+import stat
+
 import pytest
 
 from djb_node.gui import theme
@@ -361,7 +364,8 @@ def test_theme_pref_roundtrip(tmp_path) -> None:
     desktop_theme.save("night", tmp_path)
     assert desktop_theme.load(tmp_path) == "night"
     mode = (tmp_path / desktop_theme.PREFS_FILE).stat().st_mode & 0o777
-    assert mode == 0o600, f"偏好文件权限 {oct(mode)}，应 0600"
+    if os.name != "nt":
+        assert mode == 0o600, f"偏好文件权限 {oct(mode)}，应 0600"
 
 
 def test_theme_pref_corrupt_or_unknown_falls_back(tmp_path) -> None:

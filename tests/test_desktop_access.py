@@ -130,8 +130,9 @@ def test_file_store_writes_private_file_atomically(tmp_path):
     saved = store.save(ac.AccessConfig(api_key=SECRET))
     assert isinstance(saved, ac.AccessConfig) and saved.api_key == SECRET
     mode = stat.S_IMODE(os.stat(path).st_mode)
-    assert mode == 0o600, oct(mode)
-    assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
+    if os.name != "nt":                       # Windows 的 chmod 只改只读位；私有性由用户目录 ACL 保证
+        assert mode == 0o600, oct(mode)
+        assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
     # 目录里不留临时文件
     assert [p.name for p in path.parent.iterdir()] == ["access-config.json"]
     assert json.loads(path.read_text(encoding="utf-8"))["api_key"] == SECRET
