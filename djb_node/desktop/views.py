@@ -940,12 +940,23 @@ def _hero(snapshot: Snapshot) -> Hero:
     profile = _mapping(_section(snapshot, "account").get("profile"))
     state = str(status.get("state") or "unknown")
     paused = state == "paused"
+    # 绑定是本机能不能接单/收钱的前置。先算出来，标题和动作都要用：
+    # 旧实现只把「未绑定」塞进 hint，标题仍是「正在接单」——真机上同一张卡
+    # 自相矛盾（P1-3，2026-12-07 截图）。
+    bound_ok, _bound_id = binding_state(snapshot)
     titles = {"online": "正在接单", "starting": "正在启动",
               "paused": "已暂停接单", "updating": "正在更新",
               "stopped": "还没开始接单", "error": "有异常，需要处理"}
     chips = {"online": ("● 实时", "mint"), "starting": ("◐ 启动中", "amber"),
              "paused": ("● PAUSED", "amber"), "updating": ("◐ UPDATING", "amber"),
              "stopped": ("○ STOPPED", "muted"), "error": ("✕ ERROR", "red")}
+    if bound_ok is False and state in ("online", "starting"):
+        # 未绑定时 daemon 即使报 online 也不能说「正在接单」：云端不会给这台机器派单，
+        # 客户会以为已经能赚钱。标题/眉标都改成绑定口径，主按钮仍是「绑定这台电脑」。
+        titles = dict(titles)
+        titles[state] = "还没绑定这台电脑"
+        chips = dict(chips)
+        chips[state] = ("○ 未绑定", "amber")
     chip, chip_tone = chips.get(state, ("? 状态未知", "muted"))
     node_id = str(profile.get("node_id") or binding.get("node_id") or "—")
     mode = str(yield_state.get("mode") or "")
@@ -980,6 +991,11 @@ def _hero(snapshot: Snapshot) -> Hero:
     # 节点整体不在线时，别把「未确认」读成「可以接单」
     if state not in ("online", "starting") and accepting is None:
         body += "；节点当前 " + state
+    if bound_ok is False:
+        unbound_note = "这台电脑还没绑定：绑定后才会接单和收款"
+        # online/starting 时原 body 的「当前允许接单」必须被替换掉；其它状态保留
+        # 暂停/异常原因，再追加绑定这一句，不能把真实原因盖掉。
+        body = unbound_note if state in ("online", "starting") else (body + "；" + unbound_note)
     util = _seconds(device.get("utilization_pct"))
     gauge = GaugeData(None if util is None else min(100, util) / 100.0,
                       "—" if util is None else str(util) + "%", "GPU 利用率")
@@ -997,16 +1013,38 @@ def _hero(snapshot: Snapshot) -> Hero:
         Metric("温度", "—" if temperature is None else str(temperature), unit="°C"),
         Metric("负载", f"{float(load):.2f}" if _is_number(load) else "—", note="1 分钟平均"),
     )
+    # 暂停/恢复的真凭证是 daemon 控制通道：它只接受 online/starting 的 pause 和
+    # user_paused 的 resume（见 tray.actions.apply_control）。旧界面只看 state：
+    # 自动暂停（让路/保守模式/凭据失效）时「恢复接单」也亮着，点下去只会回
+    # 「不是可确认的用户暂停」；daemon 停止时「暂停」也亮着。两者都是假按钮。
+    control_reason = str(status.get("reason") or yield_state.get("reason") or "")
+    control_label = str(status.get("reason_label") or yield_state.get("reason_label") or "")
+    can_pause = state in ("online", "starting")
+    can_resume = paused and control_reason in ("", "user_paused")
+    if can_pause:
+        pause_reason = ""
+    elif paused:
+        pause_reason = "已经是暂停状态"
+    else:
+        pause_reason = "daemon 当前没有在接单（" + state + "）：先启动/修复后再暂停"
+    if can_resume:
+        resume_reason = ""
+    elif not paused:
+        resume_reason = "当前不是暂停状态"
+    else:
+        resume_reason = ("当前是自动暂停（" + (control_label or control_reason or "原因未知")
+                         + "），不是用户暂停：不能手动恢复；先按提示处理暂停原因")
     actions = (
-        Action("yield.pause", "暂停 1 小时", enabled=not paused, reason="已经是暂停状态"),
-        Action("yield.resume", "恢复接单", enabled=paused, reason="当前不是暂停状态",
-               primary=paused),
+        # 真机上这个按钮写「暂停 1 小时」，但 daemon 的 pause 没有计时器，会一直暂停到
+        # 手动 resume。不能用一个假时长让客户以为到点自动恢复。
+        Action("yield.pause", "暂停接单", enabled=can_pause, reason=pause_reason),
+        Action("yield.resume", "恢复接单", enabled=can_resume, reason=resume_reason,
+               primary=can_resume),
         Action("", "调整时段", nav="yield"),
     )
     # 2026-11-20 owner：「绑定等关键操作的按钮和文字提醒不够突出」。
     # 绑定是**能不能接单收钱**的前置，不是普通设置项：没绑定就把主按钮直接给到它，
     # 并在 hint 里说清后果（原来只有右栏一行小字「绑定与收款（账户与安全）」）。
-    bound_ok, _bound_id = binding_state(snapshot)
     if bound_ok is not True:
         actions = (Action("", "绑定这台电脑（先做这一步）", nav="account", primary=True),) + \
             tuple(action for action in actions if not action.primary)
@@ -2297,7 +2335,23 @@ def _yield(snapshot: Snapshot) -> View:
     data = _section(snapshot, "yield")
     state = str(data.get("state") or "unknown")
     paused = state == "paused"
+    reason_raw = str(data.get("reason") or "")
     reason = data.get("reason_label") or data.get("reason")
+    can_pause = state in ("online", "starting")
+    can_resume = paused and reason_raw in ("", "user_paused")
+    if can_pause:
+        pause_reason = ""
+    elif paused:
+        pause_reason = "已经是暂停状态"
+    else:
+        pause_reason = "daemon 当前没有在接单（" + state + "）：先启动/修复后再暂停"
+    if can_resume:
+        resume_reason = ""
+    elif not paused:
+        resume_reason = "当前不是暂停状态"
+    else:
+        resume_reason = ("当前是自动暂停（" + str(reason or reason_raw or "原因未知")
+                         + "），不是用户暂停：不能手动恢复；先按提示处理暂停原因")
     # RC15-039 #17：当前档位以**本机配置里的 preset** 为准（``djb limits --preset`` 写的就是它），
     # 不从 yield_mode 猜：以前那行「模式」读的是另一个键，跟切档根本不是一个东西。
     preset = str(data.get("preset") or "")
@@ -2327,10 +2381,10 @@ def _yield(snapshot: Snapshot) -> View:
                     activate="yield.apply_mode", title="档位"),
         actions=(Action("yield.apply_mode", "切到选中的档位", enabled=bool(rows),
                         reason="当前没有可切换的档位", primary=True),
-                 Action("yield.pause", "暂停接单", enabled=not paused,
-                        reason="已经是暂停状态"),
-                 Action("yield.resume", "恢复接单", enabled=paused,
-                        reason="当前不是暂停状态")),
+                 Action("yield.pause", "暂停接单", enabled=can_pause,
+                        reason=pause_reason),
+                 Action("yield.resume", "恢复接单", enabled=can_resume,
+                        reason=resume_reason)),
         unavailable=_missing(snapshot, ("yield",)),
         notes=("先选中一档（↑↓ 或点击），再点「切到选中的档位」或按回车："
                "会先问一次，确认后写本机配置并回读 daemon。",

@@ -247,7 +247,7 @@ def test_yield_actions_follow_state():
     assert pause["yield.resume"].enabled is False
 
     sections = dict(demo_snapshot().sections)
-    sections["yield"] = {"state": "paused", "reason": "user", "reason_label": "本机暂停",
+    sections["yield"] = {"state": "paused", "reason": "user_paused", "reason_label": "本机暂停",
                          "accepting": False, "mode": "paused"}
     paused = vw.build_view("yield", ds.Snapshot(sections))
     actions = {a.key: a for a in paused.actions}
@@ -1930,3 +1930,16 @@ def test_update_checked_at_is_local_time():
     text = vw.build_view("account", ds.Snapshot(section)).plain_text()
     assert "T21:08" not in text and ".859090" not in text
     assert "2026-11-24" in text
+
+
+def test_yield_page_does_not_offer_a_fake_resume_for_automatic_pause():
+    """2026-12-09：控制通道只认 user_paused；让路/保守等自动暂停时 resume 必须置灰并说原因。"""
+    sections = dict(demo_snapshot().sections)
+    sections["yield"] = {"state": "paused", "reason": "yield_paused",
+                         "reason_label": "检测到你在用这台机器，已自动让路",
+                         "accepting": False, "mode": "auto", "preset": "均衡"}
+    view = vw.build_view("yield", ds.Snapshot(sections))
+    actions = {action.key: action for action in view.actions}
+    assert actions["yield.resume"].enabled is False
+    assert "自动暂停" in actions["yield.resume"].reason
+    assert actions["yield.pause"].enabled is False

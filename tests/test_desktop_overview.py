@@ -265,3 +265,69 @@ def test_overview_does_not_promise_tier_effects_this_version_does_not_have():
     for phrase in ("满载", "实时算力", "不使用电脑时"):
         assert phrase not in text, phrase
     assert "本版仅记录档位偏好" in text
+
+
+# ───────────────────────────── 2026-12-09 客户端 BUG 排查回归
+def _hero_actions(view):
+    return {action.key: action for action in view.hero.actions if action.key}
+
+
+def test_hero_never_claims_online_when_this_computer_is_unbound():
+    """P1-3：总览同一张卡里「正在接单」+「绑定这台电脑」自相矛盾。
+
+    真机 0.6.5（2026-12-07）上 daemon 报 online、账户仍未绑定，主卡标题
+    「正在接单 / 当前允许接单」，下一步却是「绑定这台电脑」。未绑定就是不能
+    接单/收款，标题必须让位给绑定口径。
+    """
+    access = copy.deepcopy(demo_snapshot().sections["access"])
+    access["binding"] = {"state": "unbound", "bound": False, "node_id": ""}
+    view = overview(patched(access=access))
+    assert view.hero.title == "还没绑定这台电脑"
+    assert "正在接单" not in view.plain_text()
+    assert "绑定后才会接单和收款" in view.hero.body
+    # 「绑定」仍然是第一主按钮，不能因为改标题把入口弄丢。
+    assert any(action.label.startswith("绑定这台电脑") and action.primary
+               for action in view.hero.actions)
+
+
+def test_hero_pause_label_does_not_promise_a_fake_hour():
+    """daemon 的 pause 没有计时器；「暂停 1 小时」会让客户以为到点自动恢复。"""
+    labels = [action.label for action in overview().hero.actions]
+    assert "暂停接单" in labels
+    assert not any("1 小时" in label for label in labels)
+
+
+def test_hero_resume_is_disabled_for_automatic_pauses():
+    """控制通道只允许恢复 user_paused；自动暂停时 resume 是假按钮。"""
+    status = copy.deepcopy(demo_snapshot().sections["status"])
+    status.update({"state": "paused", "reason": "yield_paused",
+                   "reason_label": "检测到你在用这台机器，已自动让路"})
+    yield_state = copy.deepcopy(demo_snapshot().sections["yield"])
+    yield_state.update({"state": "paused", "reason": "yield_paused",
+                        "reason_label": "检测到你在用这台机器，已自动让路"})
+    actions = _hero_actions(overview(patched(status=status, **{"yield": yield_state})))
+    resume = actions["yield.resume"]
+    assert resume.enabled is False
+    assert "自动暂停" in resume.reason and "不能手动恢复" in resume.reason
+
+
+def test_hero_resume_stays_available_for_user_pause():
+    status = copy.deepcopy(demo_snapshot().sections["status"])
+    status.update({"state": "paused", "reason": "user_paused",
+                   "reason_label": "用户已暂停"})
+    yield_state = copy.deepcopy(demo_snapshot().sections["yield"])
+    yield_state.update({"state": "paused", "reason": "user_paused",
+                        "reason_label": "用户已暂停"})
+    actions = _hero_actions(overview(patched(status=status, **{"yield": yield_state})))
+    assert actions["yield.resume"].enabled is True
+    assert actions["yield.resume"].reason == ""
+
+
+def test_hero_pause_is_disabled_when_daemon_is_not_accepting():
+    """停止/错误态点「暂停」只会被控制通道拒绝；不能画成可点。"""
+    status = copy.deepcopy(demo_snapshot().sections["status"])
+    status.update({"state": "stopped", "reason": None})
+    actions = _hero_actions(overview(patched(status=status)))
+    pause = actions["yield.pause"]
+    assert pause.enabled is False
+    assert "没有在接单" in pause.reason
