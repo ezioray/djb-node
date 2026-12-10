@@ -1212,7 +1212,9 @@ def _status_text(value: dict[str, Any]) -> str:
     lines = [
         "状态：" + str(value.get("state")) + (
             "（" + str(value.get("reason_label")) + "）" if value.get("reason_label") else ""),
-        "接单：" + ("是" if value.get("accepting") else "否"),
+        "接单：" + ("是" if value.get("accepting") is True
+                    else "否" if value.get("accepting") is False
+                    else "未确认（心跳/控制口未回话）"),
         "版本：" + str(value.get("version")) + " · 协议 " + str(value.get("protocol_version")),
         "daemon：" + ("运行中" if value.get("daemon_running") else "未运行")
         + ("（本终端控制口不可达）" if value.get("control_unreachable") else ""),
@@ -1481,7 +1483,9 @@ def _upstream_line(item: dict[str, Any]) -> str:
         parts.append(str(kind))
     # 来源分类（INTEGRITY-REVIEW-20261117 §5）：官方/知名开源/未识别，只作信任先验
     parts.append("来源:" + classify_base_url(item.get("base_url")))
-    parts.extend([str(item.get("base_url")), str(item.get("state"))])
+    state = str(item.get("state"))
+    parts.extend([str(item.get("base_url")),
+                  {"pending_declare": "暂未申报"}.get(state, state)])
     models = ",".join(str(model.get("id")) for model in item.get("models") or [])
     # P6：把「最近探针 / 还有多久掉容量」直接印在这一行（原来只能看 state=verified，
     # 掉容量时用户完全无感 —— E2E-10 实测「公告 qps=0 而 status 仍说接单=是」）。
@@ -1561,12 +1565,19 @@ def cmd_upstream(args: argparse.Namespace) -> int:
                              upstream_kind=kind)
         if kind == facts.RELAY_KIND:
             relay_mgr = RelayManager(store, credentials, config=config)
-            relay_profile = relay_mgr.add(
-                base_url=args.base_url, upstream_id=record.id,
-                auth_scheme=getattr(args, "auth", "bearer") or "bearer",
-                header_name=getattr(args, "auth_header", None),
-                auth_prefix=getattr(args, "auth_prefix", None),
-                tls_pin=getattr(args, "tls_pin", None), secret=secret)
+            try:
+                relay_profile = relay_mgr.add(
+                    base_url=args.base_url, upstream_id=record.id,
+                    auth_scheme=getattr(args, "auth", "bearer") or "bearer",
+                    header_name=getattr(args, "auth_header", None),
+                    auth_prefix=getattr(args, "auth_prefix", None),
+                    tls_pin=getattr(args, "tls_pin", None), secret=secret)
+            except RelayError as exc:
+                # 2026-12-10 T1-6：relay 校验（如「必须 https」）失败时，本地已写入的
+                # 上游记录与密钥必须回滚，否则客户看到「上游/价格都设好了」而云端什么都没有。
+                manager.remove(record.id)
+                raise UsageError("中转站校验失败，已回滚本次添加（本地不留下游与密钥）："
+                                 + str(exc.message) + "；改正后重试")
         declared: dict[str, Any] = {"declared": False, "reason": "daemon 未运行（稍后 djb upstream declare --id）"}
         try:
             api = NodeApi(config.gateway_url, client_key=credentials.client_key(),
@@ -1583,6 +1594,9 @@ def cmd_upstream(args: argparse.Namespace) -> int:
                 store.set_kv("upstream_server_ids", mapping)
         except DjbError as exc:
             declared = {"declared": False, "reason": exc.message}
+            # 2026-12-10 T1-5：申报失败不能留 state=declared（默认值）伪装已申报；
+            # 降级为「暂未申报」，upstream list 与 Token Plan 表注才与云端一致。
+            store.update_upstream(record.id, state="pending_declare")
         payload = {"upstream": manager.store.upstream(record.id).to_dict(),
                    "relay": relay_profile.to_dict() if relay_profile else None,
                    "declare": declared,

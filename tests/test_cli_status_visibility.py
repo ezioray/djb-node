@@ -376,3 +376,19 @@ def test_offline_status_is_unknown_when_heartbeat_is_stale(tmp_path):
     payload = cli_module._offline_status(paths, store)
     assert payload["accepting"] is None
     assert payload["accepting_source"] == "unknown"
+
+
+def test_status_text_says_unconfirmed_when_accepting_is_unknown():
+    """S1-2（2026-12-10）：accepting 为 None 时文本不许打成「否」，必须是「未确认」——
+    与 JSON 的三态口径一致，不把「拿不到证据」说成「没在接单」。"""
+    from djb_node import cli
+    value = {"state": "online", "reason_label": None, "accepting": None,
+             "version": "0.6.5", "protocol_version": "9",
+             "daemon_running": True, "control_unreachable": False}
+    text = cli._status_text(value)
+    assert "接单：未确认" in text
+    assert "接单：否" not in text
+    value["accepting"] = True
+    assert "接单：是" in cli._status_text(value)
+    value["accepting"] = False
+    assert "接单：否" in cli._status_text(value)

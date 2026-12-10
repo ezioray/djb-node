@@ -1943,3 +1943,27 @@ def test_yield_page_does_not_offer_a_fake_resume_for_automatic_pause():
     assert actions["yield.resume"].enabled is False
     assert "自动暂停" in actions["yield.resume"].reason
     assert actions["yield.pause"].enabled is False
+
+
+def test_token_plan_min_price_hint_points_at_discover_when_table_empty():
+    """T1-4（2026-12-10）：空表时「最低申报价」指引必须指向读取模型清单，
+    不许写「先在上面的表格里选一行」这种空表死路文案。"""
+    sections = dict(demo_snapshot().sections)
+    sections["token_plan"] = {"models": [], "upstreams": [], "selected_model": None,
+                              "selected_price": "", "note": ""}
+    fields = {field.key: field for field in
+              vw.build_view("token_plan", ds.Snapshot(sections)).fields}
+    hint = fields["min_price"].hint
+    assert "读取模型清单" in hint
+    assert "先在上面的表格里选一行" not in hint
+
+
+def test_token_plan_min_price_hint_keeps_row_pick_when_models_exist():
+    """T1-4 回归锁：有模型但没选中时，指引仍是「选一行」，别把两个分支修成一个。"""
+    sections = dict(demo_snapshot().sections)
+    sections["token_plan"] = {"models": [{"model": "m1", "upstream_id": "up_1"}],
+                              "selected_model": None, "selected_price": "", "note": ""}
+    fields = {field.key: field for field in
+              vw.build_view("token_plan", ds.Snapshot(sections)).fields}
+    hint = fields["min_price"].hint
+    assert "先在上面的表格里选一行" in hint

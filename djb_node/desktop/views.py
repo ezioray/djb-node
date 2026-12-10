@@ -1707,6 +1707,7 @@ _TOKEN_STATE = {
     "declared": (MARK_WAIT, "已申报（待验证）", "amber"),
     "probing": (MARK_WAIT, "验证中", "amber"),
     "rejected": (MARK_FAIL, "验证未通过", "red"),
+    "pending_declare": (MARK_WAIT, "暂未申报（云端未收到）", "amber"),
 }
 
 #: 空态文案（客户投诉的正是「找不到入口」，所以这句必须给出下一步而不是只说「暂无数据」）
@@ -1981,7 +1982,10 @@ def _token_plan(snapshot: Snapshot) -> View:
               hint=((("当前选中 " + str(plan.get("selected_model")) + " 已存 "
                        + str(plan.get("selected_price")) + "；") if plan.get("selected_price")
                       else (("当前选中：" + str(plan.get("selected_model")) + "（未设价）；")
-                            if plan.get("selected_model") else "先在上面的表格里选一行；"))
+                            if plan.get("selected_model")
+                            else ("还没有模型：先填请求地址与密钥，点读取模型清单；"
+                                  if not bid_rows
+                                  else "先在上面的表格里选一行；")))
                     + "USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
                     + format(facts.service_fee_percent(), "g") + "%（客户实付 ×"
                     + format(1 + facts.SERVICE_FEE_BPS / 10000.0, "g") + "）")),

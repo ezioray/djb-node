@@ -180,6 +180,42 @@ def test_upstream_lifecycle_without_server(home, capsys):
     assert main(["upstream", "remove", "--id", upstream_id, "--yes"]) == 0
 
 
+def test_upstream_add_declare_failure_downgrades_to_pending_declare(home, capsys):
+    """T1-5（2026-12-10）：云端不可达时 add 的 declare 必失败，持久状态必须降级为
+    「暂未申报」，不许用默认 declared 伪装已申报（upstream list / Token Plan 与云端一致）。"""
+    main(["init", "--no-env"])
+    capsys.readouterr()
+    assert main(["upstream", "add", "--access", "A2",
+                 "--base-url", "http://127.0.0.1:11434/v1",
+                 "--models", "m1", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["declare"]["declared"] is False
+    assert main(["upstream", "list", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out.strip())
+    assert listed["count"] == 1
+    assert listed["upstreams"][0]["state"] == "pending_declare"
+    assert main(["upstream", "list"]) == 0
+    assert "暂未申报" in capsys.readouterr().out
+
+
+def test_upstream_relay_add_rejection_rolls_back_local_record(home, capsys):
+    """T1-6（2026-12-10）：relay 校验（必须 https）失败时，本地上游记录与密钥必须回滚，
+    不留「本地有、云端没有」的孤儿记录。"""
+    main(["init", "--no-env"])
+    capsys.readouterr()
+    assert main(["flags", "--enable", "client.relay.enabled"]) == 0
+    capsys.readouterr()
+    rc = main(["upstream", "add", "--access", "B", "--kind", "third_party_relay",
+               "--base-url", "http://relay.example.com/v1", "--models", "m1",
+               "--secret", "relay-secret", "--json"])
+    assert rc != 0
+    err = capsys.readouterr()
+    assert "回滚" in (err.err or err.out)
+    assert main(["upstream", "list", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out.strip())
+    assert listed["count"] == 0
+
+
 def test_env_and_logs_and_stop_pause_resume(home, capsys):
     main(["init", "--no-env"])
     capsys.readouterr()

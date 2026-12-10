@@ -224,7 +224,8 @@ A2_FIVE_FIELDS: tuple[str, ...] = (
 """M02 CR-6 裁决：A2 五字段以产品 §5.4.1 为准。"""
 A2_PROMPT_SECTIONS: tuple[str, ...] = ("目标", "约束", "输入", "输出", "验收")
 """03-facts §11：A2 prompt 模板五字段（目标 / 约束 / 输入 / 输出 / 验收）。"""
-UPSTREAM_STATES: tuple[str, ...] = ("declared", "probing", "verified", "rejected")
+UPSTREAM_STATES: tuple[str, ...] = ("declared", "probing", "verified", "rejected",
+                                    "pending_declare")
 DEFAULT_UPSTREAM_PROTOCOL = "openai-chat"
 #: RC14 I：协议二选一（客户端下拉；切换**不改**已填链接）
 UPSTREAM_PROTOCOLS: tuple[str, ...] = ("openai-chat", "anthropic-messages")
