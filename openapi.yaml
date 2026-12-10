@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: DJB Protocol API
-  version: 1.19.0
-  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点（覆盖 M01–M14、M16–M18）
+  version: 1.20.0
+  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.20.0 冲正第二管理员独立认证头（覆盖 M01–M14、M16–M18）
   description: "DJB 联脑的对外可观测契约。spec 是唯一真相源：客户端 SDK、云端路由与校验、\n契约测试、文档站都从本文件生成或对照，任何一方不得绕过 spec 自行定义。\n\n- 命名空间：`/v1/*` 为 OpenAI\
     \ 兼容网关面；`/api/v1/*` 为控制面（节点/用方/协议/后台）。\n- 可用性：`x-djb-availability` 标记「不是所有部署都提供」的面；`m03` = 仅 M03 网关装配\n  （`DJB_GATEWAY_M03=1`）时挂载，默认部署返回\
     \ 404，客户端应按「端点不存在」降级。\n- 版本：URL 中的 `v1` 是**协议 MAJOR**，冻结；新 MAJOR 走新前缀（`/v2`、`/api/v2`）\n  并与旧前缀并存一个弃用周期，不得在旧前缀内做破坏性变更。\n\
@@ -7283,7 +7283,15 @@ paths:
       operationId: createLedgerReversal
       description: '对原凭证逐行取反、等额整单冲正（INV-07）：每张原凭证至多一条冲正，禁止部分冲正。
 
-        必须双人复核（`second_approver` ≠ 操作人）且带理由。原凭证已被冲正返回 409 + `40921`；
+        必须双人复核且带理由：第一操作人用自己的 Bearer + step-up，第二管理员必须在
+
+        `X-Second-Approver-Authorization` / `X-Second-Approver-Step-Up` 里出示**自己的**
+
+        独立会话与 step-up；`second_approver` 只做与已验证第二主体的一致性校验，不得作为
+
+        授权来源。第二主体须有 FIN/SUPER 写权限且 ≠ 操作人；缺失、伪造、复用同一会话一律
+
+        fail-closed（409 + `40902`）。原凭证已被冲正返回 409 + `40921`；
 
         冲正期间并发冲突返回 409 + `40920`；金额不齐 / 借贷不平衡返回 422 + `42220`。
 
@@ -7293,6 +7301,8 @@ paths:
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/AdminStepUp'
+      - $ref: '#/components/parameters/SecondApproverAuthorization'
+      - $ref: '#/components/parameters/SecondApproverStepUp'
       - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: true
@@ -13368,6 +13378,32 @@ components:
       in: header
       required: true
       description: 敏感操作二次认证凭据（≤5 分钟有效）；P0 配置发布必备。
+      schema:
+        type: string
+    SecondApproverAuthorization:
+      name: X-Second-Approver-Authorization
+      in: header
+      required: true
+      description: '第二管理员的独立会话凭据：`Bearer <access_token>`。服务端用与第一操作人
+
+        相同的 M01 解析器验签（MFA / 平台角色绑定 / step-up 窗口），第二主体必须具有
+
+        FIN 或 SUPER 写权限且与第一操作人不同；不得由第一操作人代填或复用同一会话。
+
+        缺失 / 非法 / 与 `second_approver` 不一致一律 fail-closed（409 + `40902`）。
+
+        '
+      schema:
+        type: string
+    SecondApproverStepUp:
+      name: X-Second-Approver-Step-Up
+      in: header
+      required: true
+      description: '第二管理员自己的 step-up 授权凭据（≤5 分钟有效）。必须由该管理员本人
+
+        在独立会话中取得，绑定其账户与平台角色；第一操作人的 step-up 不能替代。
+
+        '
       schema:
         type: string
     ReportPeriod:
