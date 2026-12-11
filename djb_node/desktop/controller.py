@@ -1767,11 +1767,20 @@ class DesktopController:
             save_config(Paths(str(home)), config)
         except Exception as exc:                        # noqa: BLE001 - 配置坏了别打崩 UI
             return ActionResult("持续共享开关未改动（" + type(exc).__name__ + "）", ok=False)
+        # 写盘 ≠ 运行中的 daemon 已换配置：有 CLI 通道就发一次热重载，没有就如实说重启生效。
+        reload_note = "；daemon 重启后生效"
+        if self.cli is not None:
+            try:
+                self.cli(["daemon", "reload"])
+                reload_note = "；daemon 已热重载"
+            except Exception:                           # noqa: BLE001 - 开关已落盘，重载失败不反悔
+                reload_note = "；daemon 未重载（重启后生效）"
         if enabled:
             return ActionResult("已开启持续共享：daemon 会按本机三价自动续报；"
-                                "暂停接单或关掉开关即停止。", effect="refresh")
-        return ActionResult("已关闭持续共享：不再自动续报；已发出的报价到期自动撤下。",
-                            effect="refresh")
+                                "暂停接单或关掉开关即停止" + reload_note + "。",
+                                effect="refresh")
+        return ActionResult("已关闭持续共享：不再自动续报；已发出的报价到期自动撤下"
+                            + reload_note + "。", effect="refresh")
 
     def _act_token_plan_enable_auto_report(self, *, confirm=None) -> ActionResult:
         return self._set_auto_report(True)
