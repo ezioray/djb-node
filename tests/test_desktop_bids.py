@@ -232,6 +232,74 @@ def _controller(source) -> ctrl_mod.DesktopController:
     return ctrl_mod.DesktopController(source)
 
 
+def test_wizard_step_shows_only_that_step_and_keeps_navigation():
+    """五步向导：点第 4 步只看三价；导航与主操作仍在，不把整页表格糊在客户脸上。"""
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["step"] = 4
+    plan["step_explicit"] = True
+    plan["ui_v2"] = True
+    snapshot.sections["token_plan"] = plan
+    view = vw.build_view("token_plan", snapshot)
+    keys = {field.key for field in view.fields}
+    assert keys == {"wizard_step", "min_price", "price_in_cache_miss",
+                    "price_in_cache_hit", "price_out", "bid_cloud"}
+    actions = {action.key: action for action in view.actions}
+    assert "token_plan.save_price" in actions
+    assert "token_plan.step_5" in actions and "token_plan.step_all" in actions
+    assert [key for key, action in actions.items() if action.primary] == [
+        "token_plan.save_price"]
+    # ui_v2=off 必须还是完整页面：旧截图/旧测试不因向导抖动
+    plain_snapshot = _plan_snapshot()
+    plain_plan = dict(plain_snapshot.sections["token_plan"])
+    plain_plan["ui_v2"] = False
+    plain_snapshot.sections["token_plan"] = plain_plan
+    plain = vw.build_view("token_plan", plain_snapshot)
+    assert "protocol" in {field.key for field in plain.fields}
+    assert "token_plan.discover" in {action.key for action in plain.actions}
+
+
+def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path):
+    """持续共享：视图只读 controller 注入的真状态；开关真的写本机 flag（默认关）。"""
+    from djb_node.config import Paths, load_config
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    controller = _controller(source)
+    view = controller.show("token_plan")
+    field = next(item for item in view.fields if item.key == "auto_report")
+    assert "未开启" in field.value
+    enable = next(action for action in view.actions
+                  if action.key == "token_plan.enable_auto_report")
+    assert enable.enabled is True
+    result = controller.action("token_plan.enable_auto_report")
+    assert result.ok and "已开启持续共享" in result.message
+    assert bids_mod.report_enabled(load_config(Paths(str(tmp_path)))) is True
+    view2 = controller.show("token_plan")
+    assert "已开启" in next(item for item in view2.fields
+                            if item.key == "auto_report").value
+    assert any(action.key == "token_plan.disable_auto_report" for action in view2.actions)
+    result2 = controller.action("token_plan.disable_auto_report")
+    assert result2.ok and "已关闭持续共享" in result2.message
+    assert bids_mod.report_enabled(load_config(Paths(str(tmp_path)))) is False
+
+
+def test_price_drawer_action_returns_the_selected_rows_three_prices():
+    """第 3 步抽屉：动作只回当前行三价，不写盘；保存仍走 save_price 的校验。"""
+    store = _Store()
+    bids_mod.BidBook(store).set_prices("gpt-4o-mini", "0.30", "0.03", "1.20")
+    controller = _controller(_Source(store))
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    result = controller.action("token_plan.open_price_drawer")
+    assert result.ok and result.effect == "price_drawer"
+    assert result.payload == {"model": "gpt-4o-mini",
+                              "price_in_cache_miss": "0.3",
+                              "price_in_cache_hit": "0.03",
+                              "price_out": "1.2"}
+    empty = _controller(_Source(_Store())).action("token_plan.open_price_drawer")
+    assert not empty.ok and "选一行" in empty.message
+
+
 def test_save_price_writes_local_book_and_never_reports():
     store = _Store()
     controller = _controller(_Source(store))
@@ -473,3 +541,89 @@ def test_token_plan_primary_follows_the_stage():
     )
     primaries3 = [a.key for a in view3.actions if a.primary]
     assert primaries3 == ["token_plan.report"]
+
+
+# ─────────────────────────────────────────────── v2 三价（TOKENPLAN v1）
+def test_v2_three_prices_round_trip_and_compat_min_price():
+    store = _Store()
+    book = bids_mod.BidBook(store)
+    written = book.set_prices("gpt-4o-mini", "0.30", "0.03", "1.20")
+    assert written == {"price_in_cache_miss": "0.3", "price_in_cache_hit": "0.03",
+                       "price_out": "1.2"}
+    loaded = book.load_vectors()["gpt-4o-mini"]
+    assert loaded["price_in_cache_miss"] == "0.3"
+    assert loaded["price_in_cache_hit"] == "0.03"
+    assert loaded["price_out"] == "1.2"
+    # 旧字段 = max(miss,out) 向上取整到分；旧云端读它不会低于三价最高分量
+    assert loaded["min_price"] == "1.2"
+    assert store.kv[bids_mod.BIDS_KV_KEY]["version"] == 2
+
+
+def test_v2_blank_miss_and_hit_mean_zero_out_is_required():
+    book = bids_mod.BidBook(_Store())
+    assert book.set_prices("m1", "", "", "0.5") == {
+        "price_in_cache_miss": "0", "price_in_cache_hit": "0", "price_out": "0.5"}
+    with pytest.raises(ValueError):
+        book.set_prices("m2", "0.3", "0.03", "")
+
+
+def test_v1_ledger_reads_as_three_equal_prices():
+    store = _Store()
+    store.set_kv(bids_mod.BIDS_KV_KEY, {"version": 1, "bids": {
+        "old": {"min_price": "0.35", "mode": "auto_best"}}})
+    item = bids_mod.BidBook(store).load_vectors()["old"]
+    assert {item["price_in_cache_miss"], item["price_in_cache_hit"],
+            item["price_out"]} == {"0.35"}
+
+
+def test_v2_report_payload_has_vectors_but_keeps_models_shape():
+    book = bids_mod.BidBook(_Store())
+    book.set_prices("gpt-4o-mini", "0.30", "0.03", "1.20")
+    payload = book.report_payload()
+    assert payload["models"] == [{"model": "gpt-4o-mini", "min_price": "1.2"}]
+    assert payload["price_vectors"] == [{
+        "model": "gpt-4o-mini", "price_in_cache_miss": "0.3",
+        "price_in_cache_hit": "0.03", "price_out": "1.2"}]
+    assert payload["schema"] == 2
+
+
+def test_save_three_prices_writes_v2_and_view_shows_three_columns():
+    store = _Store()
+    controller = _controller(_Source(store))
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller.set_draft("price_in_cache_miss", "0.30")
+    controller.set_draft("price_in_cache_hit", "0.03")
+    controller.set_draft("price_out", "1.20")
+    result = controller.action("token_plan.save_price", confirm=lambda _m: True)
+    assert result.ok and "未命中 0.3" in result.message and "输出 1.2" in result.message
+    assert controller.drafts.get("price_in_cache_miss") in (None, "")
+    vector = bids_mod.BidBook(store).load_vectors()["gpt-4o-mini"]
+    assert (vector["price_in_cache_miss"], vector["price_in_cache_hit"],
+            vector["price_out"]) == ("0.3", "0.03", "1.2")
+
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["bids"] = {"rows": {"gpt-4o-mini": {"min_price": "1.2"}},
+                    "vectors": {"gpt-4o-mini": {"price_in_cache_miss": "0.3",
+                                                "price_in_cache_hit": "0.03",
+                                                "price_out": "1.2"}},
+                    "cloud": {"state": "pending", "text": "待云端开通"},
+                    "report_blocker": "",
+                    "preview": {"models": []}}
+    snapshot.sections["token_plan"] = plan
+    view = vw.build_view("token_plan", snapshot)
+    assert "未命中" in view.table.columns and "命中" in view.table.columns \
+        and "输出" in view.table.columns
+    assert "0.03 元/百万" in view.plain_text() and "1.2 元/百万" in view.plain_text()
+
+
+def test_zero_cache_price_survives_save_and_reload():
+    """0 是合法缓存价（免费缓存），不能被 ``or`` 吞成 legacy 价。"""
+    store = _Store()
+    book = bids_mod.BidBook(store)
+    book.set_prices("gpt-4o-mini", "0", "0", "0.5")
+    loaded = book.load_vectors()["gpt-4o-mini"]
+    assert loaded["price_in_cache_miss"] == "0"
+    assert loaded["price_in_cache_hit"] == "0"
+    assert loaded["price_out"] == "0.5"
+    assert loaded["min_price"] == "0.5"

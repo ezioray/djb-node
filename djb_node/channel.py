@@ -180,6 +180,38 @@ def _timeout_of(payload: Mapping[str, Any], request: Mapping[str, Any]) -> float
                min(seconds, float(facts.CHANNEL_JOB_TIMEOUT_MAX_S)))
 
 
+def _cache_from_usage(usage: Mapping[str, Any], prompt: int | None) -> tuple[int, int, int] | None:
+    """把各家 usage 归一成 ``(hit, miss, write)``；没有缓存字段 = None。
+
+    * OpenAI：``prompt_tokens_details.cached_tokens`` 是命中，prompt 含它；
+    * Anthropic：``cache_read_input_tokens`` 命中、``cache_creation_input_tokens`` 写入，
+      ``input_tokens`` 只是未命中；**总输入 = input + read + creation**；
+    * DeepSeek：``prompt_cache_hit_tokens`` / ``prompt_cache_miss_tokens``；
+    * 都没给 = None（云端按全量 miss，不猜）。
+    """
+    details = usage.get("prompt_tokens_details")
+    details = details if isinstance(details, Mapping) else {}
+    hit = _int_or_none(usage.get("prompt_cache_hit_tokens"))
+    if hit is None:
+        hit = _int_or_none(details.get("cached_tokens"))
+    if hit is None:
+        hit = _int_or_none(usage.get("cache_read_input_tokens"))
+    miss = _int_or_none(usage.get("prompt_cache_miss_tokens"))
+    write = _int_or_none(usage.get("cache_creation_input_tokens"))
+    if hit is None and miss is None and write is None:
+        return None
+    if hit is None:
+        hit = 0
+    if write is None:
+        write = 0
+    if miss is None:
+        base = prompt if prompt is not None else 0
+        # Anthropic 的 input_tokens 不含 cache_read / cache_creation：miss = input；
+        # OpenAI 的 prompt 含 cached：miss = prompt - hit。
+        miss = base if write > 0 else max(0, base - hit)
+    return max(0, hit), max(0, miss), max(0, write)
+
+
 def _int_or_none(value: Any) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
@@ -469,10 +501,15 @@ class ChannelClient:
         content = message.get("content") if isinstance(message, Mapping) else None
         usage = payload.get("usage")
         tokens_in = tokens_out = None
+        cache: tuple[int, int, int] | None = None
         if isinstance(usage, Mapping):
             candidate_in = _int_or_none(usage.get("prompt_tokens"))
             candidate_out = _int_or_none(usage.get("completion_tokens"))
-            if candidate_in is not None:
+            cache = _cache_from_usage(usage, candidate_in)
+            if cache is not None:
+                # tokens_in = hit + miss + write（与 usage_records 的 CHECK 一致）
+                tokens_in = cache[0] + cache[1] + cache[2]
+            elif candidate_in is not None:
                 tokens_in = max(0, candidate_in)
             if candidate_out is not None:
                 tokens_out = max(0, candidate_out)
@@ -488,6 +525,10 @@ class ChannelClient:
             result["tokens_in"] = tokens_in
         if tokens_out is not None:
             result["tokens_out"] = tokens_out
+        if cache is not None:
+            result["cache_hit_tokens"] = cache[0]
+            result["cache_miss_tokens"] = cache[1]
+            result["cache_write_tokens"] = cache[2]
         if latency_ms is not None:
             result["latency_ms"] = max(0, int(latency_ms))
         return result

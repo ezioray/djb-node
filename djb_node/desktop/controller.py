@@ -322,6 +322,13 @@ class DesktopController:
     #: R8（F6）：一次性上报的界面状态（唯一来源；视图只读）。
     #: 形状：``{"state": "idle"|"running"|"ok"|"fail", "text": …, "at": …}``
     bid_report: Mapping[str, Any] | None = None
+    #: 五步向导当前步：0=全部；1=绑定电脑，2=接入模型服务，3=读取模型，4=设置价格，5=开始共享。
+    #: 只影响页面显示，不改任何数据；默认 0 保留完整页面（旧截图/测试不抖动）。
+    token_plan_step: int = 0
+    #: True = 用户显式点过步骤（含「显示全部」）；False = 首次进入，由视图按状态选默认步。
+    token_plan_step_explicit: bool = False
+    #: True = 正在看「开始共享」独立确认页（TOKENPLAN v1，仅 ui_v2 开时使用）。
+    token_plan_confirm: bool = False
     #: CR-20261119-CLIENT-TOKENPLAN-NOOP F3：最近一次「读取模型清单」的**人话结论**
     #: （读到几个 + 有没有落成上游）。写进视图 note，不再依赖会被下一次刷新播报覆盖的状态条。
     discover_message: str = ""
@@ -426,6 +433,14 @@ class DesktopController:
             # R8（F6）：一次性上报结果常驻本页（状态条会被下一轮刷新覆盖）
             merged_plan["report"] = dict(self.bid_report
                                          or {"state": "idle", "text": "", "at": ""})
+            # 持续共享（daemon 自动续报）：只读本机 flag，视图不自己猜
+            merged_plan["auto_report"] = self.auto_report_state()
+            # 五步向导当前步：0=全部（默认保留完整表格），1..5=只看这一步
+            merged_plan["step"] = int(self.token_plan_step or 0)
+            merged_plan["step_explicit"] = bool(self.token_plan_step_explicit)
+            merged_plan["confirm_open"] = bool(self.token_plan_confirm)
+            # TOKENPLAN v1（默认关）：关 → 视图走 0.6.x 旧单页；开 → 五步向导 + 1 主 1 次
+            merged_plan["ui_v2"] = self.tokenplan_ui_v2_enabled()
             sections["token_plan"] = merged_plan
         access_sec = sections.get("access")
         if isinstance(access_sec, Mapping):
@@ -1166,6 +1181,29 @@ class DesktopController:
         except Exception:
             return False
 
+    def tokenplan_ui_v2_enabled(self) -> bool:
+        """TOKENPLAN v1 五步向导/1 主 1 次动作条（默认关：关 → 旧单页）。"""
+        from .. import facts as facts_mod
+
+        return self._client_flag(facts_mod.TOKENPLAN_UI_FLAG)
+
+    def price_vector_enabled(self) -> bool:
+        """TOKENPLAN v1 三价报价/上报（默认关：关 → 只发 price_min）。"""
+        from .. import facts as facts_mod
+
+        return self._client_flag(facts_mod.PRICE_VECTOR_FLAG)
+
+    def _client_flag(self, name: str) -> bool:
+        from ..config import Paths, feature_flag, load_config
+
+        home = getattr(self.source, "_home", None)
+        if not home:
+            return False
+        try:
+            return bool(feature_flag(load_config(Paths(str(home))), name))
+        except Exception:
+            return False
+
     def onboarding_visible(self) -> bool:
         if not self.onboarding_enabled():
             return False
@@ -1400,57 +1438,121 @@ class DesktopController:
                 + tail + "。", ["upstream_secret"])
 
     def _act_token_plan_save_price(self, *, confirm=None) -> ActionResult:
-        """第 3 步：把「最低申报价」写进选中那一行（本地账本，不上报）。"""
+        """第 3 步：把三价（或旧单价格）写进选中那一行（本地账本，不上报）。"""
         model = str(self.selected.get("token_plan") or "").strip()
         price = str(self.drafts.get("min_price") or "").strip()
+        miss = str(self.drafts.get("price_in_cache_miss") or "").strip()
+        hit = str(self.drafts.get("price_in_cache_hit") or "").strip()
+        out = str(self.drafts.get("price_out") or "").strip()
+        three = any((miss, hit, out))
         if not model:
             return ActionResult("先在上面的表格里选一行模型", ok=False)
         # 2026-11-20 owner：**设价时必须提醒 15% 分成**。
         # 这里把三件事一次说清：最低价的含义（低于不成交）、高于时按最优价成交、
         # 平台费加在客户侧（你按报价结算）。费率来自 facts（服务端策略快照口径）。
-        if confirm is not None and str(price or "").strip():
+        if confirm is not None and (three or str(price or "").strip()):
             fee = facts.SERVICE_FEE_BPS
-            text = ("保存「" + model + "」的最低申报价 " + str(price).strip() + " USD / 百万 token？\n\n"
+            quote_text = (("未命中 " + miss + " / 命中 " + hit + " / 输出 " + out)
+                          if three else str(price).strip())
+            text = ("保存「" + model + "」的三价 " + quote_text + " USD / 百万 token？\n\n"
                     "成交规则：低于这个价不成交；撮合到更高价时按**最优价**成交（你按成交价结算）。\n\n"
                     "平台服务费 " + format(facts.service_fee_percent(), "g") + "%"
                     "（fee_mode=add，" + str(fee) + "bp，以成交时服务端快照为准）：\n"
                     "    客户实付 = 你的报价 × " + format(1 + fee / 10000.0, "g") + "\n"
-                    "    例：报价 " + str(price).strip() + " → 客户实付约 "
-                    + facts.customer_pay_text(str(price).strip()) + "\n\n"
-                    "平台费不从你的报价里倒扣。")
+                    + (("    例：报价 " + str(price).strip() + " → 客户实付约 "
+                        + facts.customer_pay_text(str(price).strip()) + "\n\n")
+                       if not three else "\n")
+                    + "平台费不从你的报价里倒扣。")
             try:
                 if not confirm(text):
                     return ActionResult("已取消保存（价格未变）", ok=False, effect="cancelled")
             except TypeError:                      # 测试里的 confirm 可能只收位置参数
                 pass
         try:
-            saved = self._bids().set_price(model, price)
+            if three:
+                saved = self._bids().set_prices(model, miss, hit, out)
+            else:
+                saved = {"price_out": self._bids().set_price(model, price)}
         except ValueError as exc:
             return ActionResult(str(exc), ok=False)
         except RuntimeError as exc:
             return ActionResult("保存失败：" + str(exc), ok=False)
-        self.drafts.pop("min_price", None)
-        if not saved:
+        for key in ("min_price", "price_in_cache_miss", "price_in_cache_hit", "price_out"):
+            self.drafts.pop(key, None)
+        if not any(saved.values()):
             return ActionResult("已移除「" + model + "」的底价（这一行不再申报）",
                                 effect="refresh")
-        return ActionResult("已保存「" + model + "」底价：" + saved
+        if three:
+            detail = ("未命中 " + str(saved.get("price_in_cache_miss"))
+                      + " / 命中 " + str(saved.get("price_in_cache_hit"))
+                      + " / 输出 " + str(saved.get("price_out")))
+        else:
+            detail = "输出 " + str(saved.get("price_out"))
+        return ActionResult("已保存「" + model + "」三价：" + detail
                             + " USD / 百万 token（只在本机，未上报）", effect="refresh")
+
+    def _act_token_plan_open_price_drawer(self, *, confirm=None) -> ActionResult:
+        """第 3 步：打开当前行的三价抽屉（视图层 effect=price_drawer 渲染）。"""
+        model = str(self.selected.get("token_plan") or "").strip()
+        if not model:
+            return ActionResult("先在上面的表格里选一行模型，再打开三价抽屉", ok=False)
+        try:
+            vector = (self._bids().vector_prices() or {}).get(model) or {}
+        except Exception:
+            vector = {}
+        return ActionResult("设置「" + model + "」的三价（未命中 / 命中 / 输出）。",
+                            effect="price_drawer",
+                            payload={"model": model,
+                                     "price_in_cache_miss": str(vector.get("price_in_cache_miss") or ""),
+                                     "price_in_cache_hit": str(vector.get("price_in_cache_hit") or ""),
+                                     "price_out": str(vector.get("price_out") or "")})
 
     def _act_token_plan_preview_report(self, *, confirm=None) -> ActionResult:
         """预览「将上报什么」：把本地账本摊成契约形状（不发请求）。"""
-        payload = self._bids().report_payload()
+        book = self._bids()
+        payload = book.report_payload(include_vectors=self.price_vector_enabled())
         models = payload.get("models") or []
         if not models:
-            return ActionResult("本地还没有任何底价：先在表格里选行、填价、保存", ok=False)
-        lines = "、".join(str(item.get("model")) + "=" + str(item.get("min_price"))
-                         for item in models[:6])
+            return ActionResult("本地还没有任何底价：先在表格里选行、填三价、保存", ok=False)
+        try:
+            vectors = book.vector_prices() if self.price_vector_enabled() else {}
+        except Exception:
+            vectors = {}
+        lines = []
+        for item in models[:6]:
+            model = str(item.get("model"))
+            vector = vectors.get(model) or {}
+            if vector:
+                lines.append(model + "=" + str(vector.get("price_in_cache_miss")) + "/"
+                             + str(vector.get("price_in_cache_hit")) + "/"
+                             + str(vector.get("price_out")))
+            else:
+                lines.append(model + "=" + str(item.get("min_price")))
         more = "（等 " + str(len(models)) + " 个）" if len(models) > 6 else ""
-        return ActionResult("将上报 " + str(len(models)) + " 个模型的底价：" + lines + more
+        return ActionResult("将上报 " + str(len(models)) + " 个模型的三价（未命中/命中/输出）："
+                            + "、".join(lines) + more
                             + "；上报目标：" + " / ".join(payload.get("paths") or ())
                             + "（只预览，不会发送；点「上报到云端」才真正提交）",
                             payload={"state": "preview", "payload": payload})
 
-    def _act_token_plan_report(self, *, confirm=None) -> ActionResult:
+    def _act_token_plan_confirm_open(self, *, confirm=None) -> ActionResult:
+        """TOKENPLAN v1：打开独立确认页（不再用弹窗）。"""
+        self.token_plan_confirm = True
+        return ActionResult("已打开「确认开始共享」页：核对模型与价格后再确认。",
+                            effect="refresh")
+
+    def _act_token_plan_confirm_back(self, *, confirm=None) -> ActionResult:
+        self.token_plan_confirm = False
+        return ActionResult("已返回第 5 步：开始共享。", effect="refresh")
+
+    def _act_token_plan_confirm_share(self, *, confirm=None) -> ActionResult:
+        """确认页的「确认开始共享」：跳过重复弹窗，直接走一次性上报。"""
+        self.token_plan_confirm = False
+        return self._act_token_plan_report(confirm=lambda _message: True,
+                                          from_confirm_page=True)
+
+    def _act_token_plan_report(self, *, confirm=None,
+                               from_confirm_page: bool = False) -> ActionResult:
         """一次性上报逐模型底价（R8-F6）：预检 → 确认 → **交给 worker 真发**。
 
         决策（owner 2026-11-24）：一次性上报**不依赖** ``client.upstream.bid_report.enabled``
@@ -1458,6 +1560,10 @@ class DesktopController:
         Tk 主线程只做本地预检 + 弹确认；HTTP 由 app 的 ``RefreshWorker`` 调
         :meth:`run_bid_report` 执行（单测/无窗口时调用方直接调后者）。
         """
+        if self.tokenplan_ui_v2_enabled() and not from_confirm_page:
+            self.token_plan_confirm = True
+            return ActionResult("已打开「确认开始共享」页：核对模型与价格后再确认。",
+                                effect="refresh")
         from .. import quotes as quotes_mod
         from ..config import GATEWAY_PLACEHOLDER, Paths, load_config
         from ..errors import UsageError
@@ -1498,6 +1604,10 @@ class DesktopController:
             self.set_bid_report("fail", text)
             return ActionResult(text, ok=False)
         prices = {str(model): str(item["min_price"]) for model, item in ledger.items()}
+        try:
+            vectors = book.vector_prices() if self.price_vector_enabled() else {}
+        except Exception:
+            vectors = {}
         store = getattr(book, "store", None)
         if store is None:
             return ActionResult("本机数据库不可用：无法读取上游模型清单（未发送任何内容）",
@@ -1505,7 +1615,8 @@ class DesktopController:
         try:
             period = quotes_mod.resolve_period(config)
             plan = quotes_mod.plan_quotes(UpstreamManager(store, credentials),
-                                          now=utcnow(), period_s=period, prices=prices)
+                                          now=utcnow(), period_s=period, prices=prices,
+                                          vectors=vectors)
         except UsageError as exc:
             text = ("发布周期 / TTL 配置不合法，本轮未发送：" + str(exc.message)
                     + "。先到「本机设置」修正 quotes.period_s / quotes.ttl_s 再试。")
@@ -1683,6 +1794,101 @@ class DesktopController:
                      for name in classes]
             text += "。失败 " + str(failed) + " 条" + ("：" + "；".join(steps) if steps else "")
         return text
+
+    def auto_report_state(self) -> dict[str, Any]:
+        """持续共享（daemon 自动续报）的本机开关状态；读不到就说读不到，不编。"""
+        from .. import bids as bids_mod
+        from .. import facts as facts_mod
+        from ..config import Paths, load_config
+
+        flag = facts_mod.UPSTREAM_BID_FLAG
+        home = getattr(self.source, "_home", None)
+        if not home:
+            return {"state": "unknown", "enabled": False, "flag": flag,
+                    "text": "本机配置目录不可用：无法确认持续共享开关"}
+        try:
+            config = load_config(Paths(str(home)))
+            enabled = bool(bids_mod.report_enabled(config))
+        except Exception as exc:                        # 配置坏了：不冒充已开启
+            return {"state": "unknown", "enabled": False, "flag": flag,
+                    "text": "持续共享状态读不到（" + type(exc).__name__ + "）"}
+        return {"state": "on" if enabled else "off", "enabled": enabled, "flag": flag,
+                "text": ("持续共享已开启：daemon 按本机三价自动续报；关掉开关或暂停接单即停"
+                         if enabled else
+                         "持续共享未开启：现在只能点「上报到云端」一次性上报，到期不续")}
+
+    def _set_auto_report(self, enabled: bool) -> ActionResult:
+        """写本机 flag（默认关，owner/expire/rollback 在 facts 里齐全）。"""
+        from .. import facts as facts_mod
+        from ..config import Paths, load_config, save_config
+
+        home = getattr(self.source, "_home", None)
+        if not home:
+            return ActionResult("本机配置目录不可用：持续共享开关未改动", ok=False)
+        try:
+            config = load_config(Paths(str(home)))
+            extra = dict(config.extra or {})
+            flags = dict(extra.get("feature_flags") or {})
+            flags[facts_mod.UPSTREAM_BID_FLAG] = bool(enabled)
+            extra["feature_flags"] = flags
+            config.extra = extra
+            save_config(Paths(str(home)), config)
+        except Exception as exc:                        # noqa: BLE001 - 配置坏了别打崩 UI
+            return ActionResult("持续共享开关未改动（" + type(exc).__name__ + "）", ok=False)
+        # 写盘 ≠ 运行中的 daemon 已换配置：有 CLI 通道就发一次热重载，没有就如实说重启生效。
+        reload_note = "；daemon 重启后生效"
+        if self.cli is not None:
+            try:
+                self.cli(["daemon", "reload"])
+                reload_note = "；daemon 已热重载"
+            except Exception:                           # noqa: BLE001 - 开关已落盘，重载失败不反悔
+                reload_note = "；daemon 未重载（重启后生效）"
+        if enabled:
+            return ActionResult("已开启持续共享：daemon 会按本机三价自动续报；"
+                                "暂停接单或关掉开关即停止" + reload_note + "。",
+                                effect="refresh")
+        return ActionResult("已关闭持续共享：不再自动续报；已发出的报价到期自动撤下"
+                            + reload_note + "。", effect="refresh")
+
+    def _act_token_plan_enable_auto_report(self, *, confirm=None) -> ActionResult:
+        return self._set_auto_report(True)
+
+    def _act_token_plan_disable_auto_report(self, *, confirm=None) -> ActionResult:
+        return self._set_auto_report(False)
+
+    def _act_token_plan_step(self, *, confirm=None) -> ActionResult:
+        return ActionResult("向导步骤由 token_plan.step_N 设置。", ok=False)
+
+    def _go_step(self, step: int) -> ActionResult:
+        value = int(step)
+        if value not in (0, 1, 2, 3, 4, 5):
+            return ActionResult("步骤只能是 0–5。", ok=False)
+        self.token_plan_step = value
+        self.token_plan_step_explicit = True
+        if value != 5:
+            self.token_plan_confirm = False
+        if value == 0:
+            return ActionResult("已显示完整页面。", effect="refresh")
+        return ActionResult("已切到第 " + str(value) + " 步（只显示这一步要填的内容）。",
+                            effect="refresh")
+
+    def _act_token_plan_step_1(self, *, confirm=None) -> ActionResult:
+        return self._go_step(1)
+
+    def _act_token_plan_step_2(self, *, confirm=None) -> ActionResult:
+        return self._go_step(2)
+
+    def _act_token_plan_step_3(self, *, confirm=None) -> ActionResult:
+        return self._go_step(3)
+
+    def _act_token_plan_step_4(self, *, confirm=None) -> ActionResult:
+        return self._go_step(4)
+
+    def _act_token_plan_step_5(self, *, confirm=None) -> ActionResult:
+        return self._go_step(5)
+
+    def _act_token_plan_step_all(self, *, confirm=None) -> ActionResult:
+        return self._go_step(0)
 
     def _act_token_plan_add_upstream(self, *, confirm=None) -> ActionResult:
         """E（RC14 IA 拆分）：「添加上游」不再跳到「本机设置」（那里根本不能加）。
