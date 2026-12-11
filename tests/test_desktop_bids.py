@@ -233,10 +233,12 @@ def _controller(source) -> ctrl_mod.DesktopController:
 
 
 def test_wizard_step_shows_only_that_step_and_keeps_navigation():
-    """五步向导：点第 3 步只看三价；导航与主操作仍在，不把整页表格糊在客户脸上。"""
+    """五步向导：点第 4 步只看三价；导航与主操作仍在，不把整页表格糊在客户脸上。"""
     snapshot = _plan_snapshot()
     plan = dict(snapshot.sections["token_plan"])
-    plan["step"] = 3
+    plan["step"] = 4
+    plan["step_explicit"] = True
+    plan["ui_v2"] = True
     snapshot.sections["token_plan"] = plan
     view = vw.build_view("token_plan", snapshot)
     keys = {field.key for field in view.fields}
@@ -247,8 +249,12 @@ def test_wizard_step_shows_only_that_step_and_keeps_navigation():
     assert "token_plan.step_5" in actions and "token_plan.step_all" in actions
     assert [key for key, action in actions.items() if action.primary] == [
         "token_plan.save_price"]
-    # 默认 step=0 必须还是完整页面：旧截图/旧测试不因向导抖动
-    plain = vw.build_view("token_plan", _plan_snapshot())
+    # ui_v2=off 必须还是完整页面：旧截图/旧测试不因向导抖动
+    plain_snapshot = _plan_snapshot()
+    plain_plan = dict(plain_snapshot.sections["token_plan"])
+    plain_plan["ui_v2"] = False
+    plain_snapshot.sections["token_plan"] = plain_plan
+    plain = vw.build_view("token_plan", plain_snapshot)
     assert "protocol" in {field.key for field in plain.fields}
     assert "token_plan.discover" in {action.key for action in plain.actions}
 

@@ -322,9 +322,13 @@ class DesktopController:
     #: R8（F6）：一次性上报的界面状态（唯一来源；视图只读）。
     #: 形状：``{"state": "idle"|"running"|"ok"|"fail", "text": …, "at": …}``
     bid_report: Mapping[str, Any] | None = None
-    #: 五步向导当前步：0=全部；1=接入，2=测试保存，3=三价，4=核对，5=共享。
+    #: 五步向导当前步：0=全部；1=绑定电脑，2=接入模型服务，3=读取模型，4=设置价格，5=开始共享。
     #: 只影响页面显示，不改任何数据；默认 0 保留完整页面（旧截图/测试不抖动）。
     token_plan_step: int = 0
+    #: True = 用户显式点过步骤（含「显示全部」）；False = 首次进入，由视图按状态选默认步。
+    token_plan_step_explicit: bool = False
+    #: True = 正在看「开始共享」独立确认页（TOKENPLAN v1，仅 ui_v2 开时使用）。
+    token_plan_confirm: bool = False
     #: CR-20261119-CLIENT-TOKENPLAN-NOOP F3：最近一次「读取模型清单」的**人话结论**
     #: （读到几个 + 有没有落成上游）。写进视图 note，不再依赖会被下一次刷新播报覆盖的状态条。
     discover_message: str = ""
@@ -433,6 +437,10 @@ class DesktopController:
             merged_plan["auto_report"] = self.auto_report_state()
             # 五步向导当前步：0=全部（默认保留完整表格），1..5=只看这一步
             merged_plan["step"] = int(self.token_plan_step or 0)
+            merged_plan["step_explicit"] = bool(self.token_plan_step_explicit)
+            merged_plan["confirm_open"] = bool(self.token_plan_confirm)
+            # TOKENPLAN v1（默认关）：关 → 视图走 0.6.x 旧单页；开 → 五步向导 + 1 主 1 次
+            merged_plan["ui_v2"] = self.tokenplan_ui_v2_enabled()
             sections["token_plan"] = merged_plan
         access_sec = sections.get("access")
         if isinstance(access_sec, Mapping):
@@ -1173,6 +1181,29 @@ class DesktopController:
         except Exception:
             return False
 
+    def tokenplan_ui_v2_enabled(self) -> bool:
+        """TOKENPLAN v1 五步向导/1 主 1 次动作条（默认关：关 → 旧单页）。"""
+        from .. import facts as facts_mod
+
+        return self._client_flag(facts_mod.TOKENPLAN_UI_FLAG)
+
+    def price_vector_enabled(self) -> bool:
+        """TOKENPLAN v1 三价报价/上报（默认关：关 → 只发 price_min）。"""
+        from .. import facts as facts_mod
+
+        return self._client_flag(facts_mod.PRICE_VECTOR_FLAG)
+
+    def _client_flag(self, name: str) -> bool:
+        from ..config import Paths, feature_flag, load_config
+
+        home = getattr(self.source, "_home", None)
+        if not home:
+            return False
+        try:
+            return bool(feature_flag(load_config(Paths(str(home))), name))
+        except Exception:
+            return False
+
     def onboarding_visible(self) -> bool:
         if not self.onboarding_enabled():
             return False
@@ -1479,12 +1510,12 @@ class DesktopController:
     def _act_token_plan_preview_report(self, *, confirm=None) -> ActionResult:
         """预览「将上报什么」：把本地账本摊成契约形状（不发请求）。"""
         book = self._bids()
-        payload = book.report_payload()
+        payload = book.report_payload(include_vectors=self.price_vector_enabled())
         models = payload.get("models") or []
         if not models:
             return ActionResult("本地还没有任何底价：先在表格里选行、填三价、保存", ok=False)
         try:
-            vectors = book.vector_prices()
+            vectors = book.vector_prices() if self.price_vector_enabled() else {}
         except Exception:
             vectors = {}
         lines = []
@@ -1504,7 +1535,24 @@ class DesktopController:
                             + "（只预览，不会发送；点「上报到云端」才真正提交）",
                             payload={"state": "preview", "payload": payload})
 
-    def _act_token_plan_report(self, *, confirm=None) -> ActionResult:
+    def _act_token_plan_confirm_open(self, *, confirm=None) -> ActionResult:
+        """TOKENPLAN v1：打开独立确认页（不再用弹窗）。"""
+        self.token_plan_confirm = True
+        return ActionResult("已打开「确认开始共享」页：核对模型与价格后再确认。",
+                            effect="refresh")
+
+    def _act_token_plan_confirm_back(self, *, confirm=None) -> ActionResult:
+        self.token_plan_confirm = False
+        return ActionResult("已返回第 5 步：开始共享。", effect="refresh")
+
+    def _act_token_plan_confirm_share(self, *, confirm=None) -> ActionResult:
+        """确认页的「确认开始共享」：跳过重复弹窗，直接走一次性上报。"""
+        self.token_plan_confirm = False
+        return self._act_token_plan_report(confirm=lambda _message: True,
+                                          from_confirm_page=True)
+
+    def _act_token_plan_report(self, *, confirm=None,
+                               from_confirm_page: bool = False) -> ActionResult:
         """一次性上报逐模型底价（R8-F6）：预检 → 确认 → **交给 worker 真发**。
 
         决策（owner 2026-11-24）：一次性上报**不依赖** ``client.upstream.bid_report.enabled``
@@ -1512,6 +1560,10 @@ class DesktopController:
         Tk 主线程只做本地预检 + 弹确认；HTTP 由 app 的 ``RefreshWorker`` 调
         :meth:`run_bid_report` 执行（单测/无窗口时调用方直接调后者）。
         """
+        if self.tokenplan_ui_v2_enabled() and not from_confirm_page:
+            self.token_plan_confirm = True
+            return ActionResult("已打开「确认开始共享」页：核对模型与价格后再确认。",
+                                effect="refresh")
         from .. import quotes as quotes_mod
         from ..config import GATEWAY_PLACEHOLDER, Paths, load_config
         from ..errors import UsageError
@@ -1553,7 +1605,7 @@ class DesktopController:
             return ActionResult(text, ok=False)
         prices = {str(model): str(item["min_price"]) for model, item in ledger.items()}
         try:
-            vectors = book.vector_prices()
+            vectors = book.vector_prices() if self.price_vector_enabled() else {}
         except Exception:
             vectors = {}
         store = getattr(book, "store", None)
@@ -1812,6 +1864,9 @@ class DesktopController:
         if value not in (0, 1, 2, 3, 4, 5):
             return ActionResult("步骤只能是 0–5。", ok=False)
         self.token_plan_step = value
+        self.token_plan_step_explicit = True
+        if value != 5:
+            self.token_plan_confirm = False
         if value == 0:
             return ActionResult("已显示完整页面。", effect="refresh")
         return ActionResult("已切到第 " + str(value) + " 步（只显示这一步要填的内容）。",

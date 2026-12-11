@@ -1193,7 +1193,7 @@ class LocalDataSource:
         """本地底价账本 + 上报闸门 + 云端覆盖（云端没开通就如实说「待云端开通」）。"""
         from .. import bids as bids_mod
         from .. import facts as facts_mod
-        from ..config import Paths, load_config
+        from ..config import Paths, feature_flag, load_config
         block: dict[str, Any] = {"rows": {}, "report_blocker": "", "cloud": None,
                                  "flag": facts_mod.UPSTREAM_BID_FLAG,
                                  "unit": "USD / 百万 token"}
@@ -1202,7 +1202,12 @@ class LocalDataSource:
             block["rows"] = book.load()
             # v2：三价单独给一份，UI 用它渲染三列；旧 rows 保持 v1 形状（兼容旧调用方）
             block["vectors"] = book.load_vectors()
-            payload = book.report_payload()
+            try:
+                include_vectors = bool(feature_flag(
+                    load_config(Paths(str(self._home))), facts_mod.PRICE_VECTOR_FLAG))
+            except Exception:
+                include_vectors = False
+            payload = book.report_payload(include_vectors=include_vectors)
             block["preview"] = payload
         except Exception as exc:            # 库坏了：底价区降级，不影响整页
             block["unavailable"] = "本地底价读不到（" + type(exc).__name__ + "）"

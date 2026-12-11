@@ -788,6 +788,29 @@ FEATURE_FLAGS["client.onboarding.enabled"] = {
 }
 ONBOARDING_FLAG = "client.onboarding.enabled"
 
+# ── TOKENPLAN v1（2026-12-11 · R3）：三价报价 / 五步向导的客户端回滚开关
+# 两个开关默认关闭：关 → 0.6.x 旧行为（单页完整表格 + 只发 price_min 单价格）。
+# 开关只影响**本机界面与上行字段**，不改云端契约、不迁移本机数据、不写账本。
+FEATURE_FLAGS["client.tokenplan_ui_v2"] = {
+    "default": False,
+    "owner": "lead",
+    "expire_at": "2027-03-31",
+    "rollback_rule": "置 false 重启客户端 → 回到旧 Token Plan 单页（完整表格 + 旧按钮栏），"
+                     "本机数据零迁移；云端契约与账本不受影响",
+    "description": "共享 Token Plan 五步向导 + 每屏 1 主 1 次动作条（TOKENPLAN v1）",
+}
+TOKENPLAN_UI_FLAG = "client.tokenplan_ui_v2"
+
+FEATURE_FLAGS["client.price_vector"] = {
+    "default": False,
+    "owner": "lead",
+    "expire_at": "2027-03-31",
+    "rollback_rule": "置 false 重启客户端 → 报价/上报只发 price_min 单价格，"
+                     "三价字段不下行；云端按旧单价格路径计费（已发三价的历史行不回滚）",
+    "description": "客户端三价报价与缓存 token 上报（TOKENPLAN v1）",
+}
+PRICE_VECTOR_FLAG = "client.price_vector"
+
 # ── R2.4 桌面壳层（启动骨架 / 快照缓存；默认关闭，三字段齐全，到期强制关）
 # 由 node-dev 在 lead 批准扩写域后从 desktop/client_flags.py **照抄**进唯一登记表
 # （2026-11-24，CHG-20261123-R2-4）：原来的两份登记已合一，client_flags.py 只读本表。

@@ -1865,6 +1865,11 @@ def _token_plan(snapshot: Snapshot) -> View:
         step = 0
     if step not in (0, 1, 2, 3, 4, 5):
         step = 0
+    # TOKENPLAN v1 开关（默认关）：关 → 强制走 0.6.x 旧单页；开 → 五步向导默认。
+    ui_v2 = bool(plan.get("ui_v2"))
+    step_explicit = bool(plan.get("step_explicit"))
+    if not ui_v2:
+        step = 0
     auto_report = (plan.get("auto_report") if isinstance(plan.get("auto_report"), Mapping)
                    else {})
     auto_on = bool(auto_report.get("enabled"))
@@ -1994,6 +1999,22 @@ def _token_plan(snapshot: Snapshot) -> View:
         report_blocker = "还没有可上报的底价：先在表格里选模型、填价、保存"
     if report_state == "running":
         report_blocker = "正在上报…（结果出来会自动更新，不用重复点）"
+    # TOKENPLAN v1：首次进入不再给「整页」，按当前状态落到该做的那一步；
+    # 用户点过步骤（含「显示全部」）后以用户选择为准，不被自动跳转覆盖。
+    if ui_v2 and not step_explicit:
+        _has_upstream_now = bool(str(plan.get("base_url") or "").strip()) and \
+            bool(str(plan.get("secret_seen") or "").strip()) and \
+            str(plan.get("secret_seen") or "").strip() != "未保存"
+        if retired or bound is not True:
+            step = 1
+        elif not _has_upstream_now:
+            step = 2
+        elif not bid_rows:
+            step = 3
+        elif priced < len(bid_rows):
+            step = 4
+        else:
+            step = 5
     preview = bids.get("preview") if isinstance(bids.get("preview"), Mapping) else {}
     preview_models = [item for item in (preview.get("models") or [])
                       if isinstance(item, Mapping)]
@@ -2003,6 +2024,40 @@ def _token_plan(snapshot: Snapshot) -> View:
     conn_text = str(conn.get("text") or "")
     conn_next = str(conn.get("next") or "")
     conn_tone = {"ok": "mint", "fail": "red", "running": "amber"}.get(conn_state, "muted")
+    # TOKENPLAN v1：独立「确认开始共享」页（不再复用弹窗）；只留 2 颗按钮。
+    if ui_v2 and plan.get("confirm_open"):
+        _unpriced = max(0, len(bid_rows) - priced)
+        _ready = (bound is True and conn_state == "ok" and priced > 0
+                  and not report_blocker)
+        _checks = (
+            ("节点已绑定", "✅" if bound is True else "❌ 先去「账户与安全」完成绑定"),
+            ("连接正常", "✅" if conn_state == "ok"
+             else "⚠️ 还没测通：先回第 2 步点「测试连接」"),
+            ("已定价", ("✅ " + str(priced) + " 个") if priced and not _unpriced
+             else ("⚠️ 还有 " + str(_unpriced) + " 个未定价（不会共享）")),
+        )
+        return View(
+            key="token_plan",
+            title="确认开始共享",
+            subtitle="只确认三件事：共享哪些模型、三价是多少、是否持续共享。",
+            cards=(
+                Card("共享模型", str(priced) + " / " + str(len(bid_rows)),
+                     "已定价 / 全部"),
+                Card("持续共享", "已开启" if auto_on else "未开启",
+                     "关闭时只共享 2 分钟，到期自动停止接单"),
+            ),
+            notes=(tuple("共享前检查：" + _label + " " + _state
+                         for _label, _state in _checks)
+                   + ((("阻断：" + report_blocker),) if report_blocker else ())
+                   + ("确认后平台会把请求路由到这台电脑；价格只保存在本机。",)),
+            actions=(
+                Action("token_plan.confirm_back", "返回修改", group="确认"),
+                Action("token_plan.confirm_share", "确认开始共享", primary=True,
+                       enabled=_ready,
+                       reason="" if _ready else (report_blocker
+                                                  or "还有未定价模型：先补价再共享")),
+            ),
+        )
     fields = (
         Field("协议", str(plan.get("protocol") or ""), key="protocol", editable=True,
               choices=tuple(facts.UPSTREAM_PROTOCOLS),
@@ -2050,8 +2105,8 @@ def _token_plan(snapshot: Snapshot) -> View:
                     "默认关闭：一次性上报到期不续；要持续接单就打开")),
         Field("设置进度", ("全部步骤" if step == 0 else
                            "第 " + str(step) + " / 5 步 · " + {
-                               1: "接入", 2: "测试与保存", 3: "设置三价",
-                               4: "核对", 5: "开始共享"}[step]),
+                               1: "绑定电脑", 2: "接入模型服务", 3: "读取模型",
+                               4: "设置价格", 5: "开始共享"}[step]),
               key="wizard_step",
               hint="点下面的步骤按钮只看这一步；不会改任何数据"),
     )
@@ -2107,11 +2162,11 @@ def _token_plan(snapshot: Snapshot) -> View:
          if auto_on else
          Action("token_plan.enable_auto_report", "开启持续共享（自动续报）",
                 group="第 5 步 · 共享")),
-        Action("token_plan.step_1", "① 接入", group="步骤导航"),
-        Action("token_plan.step_2", "② 测试与保存", group="步骤导航"),
-        Action("token_plan.step_3", "③ 三价", group="步骤导航"),
-        Action("token_plan.step_4", "④ 核对", group="步骤导航 · 后半"),
-        Action("token_plan.step_5", "⑤ 共享", group="步骤导航 · 后半"),
+        Action("token_plan.step_1", "① 绑定电脑", group="步骤导航"),
+        Action("token_plan.step_2", "② 接入模型服务", group="步骤导航"),
+        Action("token_plan.step_3", "③ 读取模型", group="步骤导航"),
+        Action("token_plan.step_4", "④ 设置价格", group="步骤导航 · 后半"),
+        Action("token_plan.step_5", "⑤ 开始共享", group="步骤导航 · 后半"),
         Action("token_plan.step_all", "显示全部", group="步骤导航 · 后半"),
     ])
     # 2026-11-19（全功能 UX 复查）：七颗按钮同一视觉权重，客户不知道「下一步是哪颗」。
@@ -2130,32 +2185,84 @@ def _token_plan(snapshot: Snapshot) -> View:
         _primary_key = "token_plan.report"
     else:
         _primary_key = "token_plan.preview_report"
+    _step_primary = {1: "token_plan.bind_node", 2: "token_plan.test_connectivity",
+                     3: "token_plan.discover", 4: "token_plan.save_price",
+                     5: "token_plan.report"}
     if step:
-        step_primary = {1: "token_plan.add_upstream", 2: "token_plan.discover",
-                        3: "token_plan.save_price", 4: "token_plan.preview_report",
-                        5: "token_plan.report"}[step]
-        plan_actions = [replace(_a, primary=(_a.key == step_primary))
+        _primary_key = _step_primary[step]
+    _secondary_key = ""
+    if not ui_v2:
+        # 旧行为（0.6.x）：只标主操作，动作栏原样保留。
+        plan_actions = [replace(_a, primary=(_a.key == _primary_key))
                         for _a in plan_actions]
     else:
-        plan_actions = [replace(_a, primary=(_a.key == _primary_key)) for _a in plan_actions]
-    # 五步向导：step=0 保留完整页面（旧截图/测试不抖动）；1..5 只显示这一步。
+        # 导航按钮优化（owner 2026-12-11）：每屏只留 1 主 1 次；其余动作收进「更多操作」，
+        # 步骤导航按钮不参与收敛、始终可见。底部不再出现一排同权重的按钮。
+        _secondary_by_primary = {
+            "token_plan.add_upstream": "token_plan.test_connectivity",
+            "token_plan.bind_node": "token_plan.refresh",
+            "token_plan.discover": "token_plan.test_connectivity",
+            "token_plan.test_connectivity": "token_plan.discover",
+            "token_plan.open_price_drawer": "token_plan.save_price",
+            "token_plan.save_price": "token_plan.open_price_drawer",
+            "token_plan.preview_report": "token_plan.report",
+            "token_plan.report": "token_plan.preview_report",
+            "token_plan.goto_access_reset": "token_plan.refresh",
+            "token_plan.refresh": "token_plan.preview_report",
+        }
+        _secondary_by_step = {
+            1: "token_plan.refresh",
+            2: "token_plan.refresh",
+            3: "token_plan.test_connectivity",
+            4: "token_plan.preview_report",
+            5: "token_plan.preview_report",
+        }
+        _is_nav = lambda _a: str(getattr(_a, "group", "") or "").startswith("步骤导航")
+        _by_key = {_a.key: _a for _a in plan_actions}
+        _secondary_key = (_secondary_by_step.get(step, "") if step
+                          else _secondary_by_primary.get(_primary_key, ""))
+        _secondary = _by_key.get(_secondary_key)
+        if (_secondary is None or _secondary.key == _primary_key
+                or not _secondary.enabled or _is_nav(_secondary)):
+            _secondary = next((_a for _a in plan_actions
+                               if _a.key != _primary_key
+                               and not _is_nav(_a) and _a.enabled), None)
+        _secondary_key = _secondary.key if _secondary is not None else ""
+        _core = []
+        for _a in plan_actions:
+            if _is_nav(_a):
+                continue
+            if _a.key == _primary_key:
+                _core.append(replace(_a, primary=True, group="当前步骤"))
+            elif _secondary_key and _a.key == _secondary_key:
+                _core.append(replace(_a, primary=False, group="当前步骤"))
+        _core.sort(key=lambda _a: 0 if _a.key == _primary_key else 1)
+        _more = [replace(_a, primary=False, group="更多操作")
+                 for _a in plan_actions
+                 if not _is_nav(_a)
+                 and _a.key not in {_primary_key, _secondary_key}]
+        _nav = [_a for _a in plan_actions if _is_nav(_a)]
+        plan_actions = _core + _more + _nav
+    # 五步向导（2026-12-11 设计定稿）：step=0 保留完整页面；1..5 只显示这一步。
     step_fields = {
-        1: {"wizard_step", "protocol", "base_url", "upstream_secret"},
-        2: {"wizard_step", "protocol", "base_url", "upstream_secret", "connectivity_state"},
-        3: {"wizard_step", "min_price", "price_in_cache_miss", "price_in_cache_hit",
+        1: {"wizard_step"},
+        2: {"wizard_step", "protocol", "base_url", "upstream_secret"},
+        3: {"wizard_step", "connectivity_state"},
+        4: {"wizard_step", "min_price", "price_in_cache_miss", "price_in_cache_hit",
             "price_out", "bid_cloud"},
-        4: {"wizard_step", "bid_cloud"},
         5: {"wizard_step", "auto_report"},
     }
     step_actions = {
-        1: {"token_plan.add_upstream", "token_plan.bind_node", "token_plan.refresh",
+        1: {"token_plan.bind_node", "token_plan.refresh",
             "token_plan.goto_access_reset"},
-        2: {"token_plan.test_connectivity", "token_plan.discover",
+        2: {"token_plan.test_connectivity", "token_plan.add_upstream",
+            "token_plan.enable_relay", "token_plan.refresh"},
+        3: {"token_plan.discover", "token_plan.test_connectivity",
             "token_plan.enable_relay"},
-        3: {"token_plan.open_price_drawer", "token_plan.save_price"},
-        4: {"token_plan.preview_report"},
-        5: {"token_plan.report", "token_plan.enable_auto_report",
-            "token_plan.disable_auto_report"},
+        4: {"token_plan.open_price_drawer", "token_plan.save_price",
+            "token_plan.preview_report"},
+        5: {"token_plan.report", "token_plan.preview_report",
+            "token_plan.enable_auto_report", "token_plan.disable_auto_report"},
     }
     nav_actions = {"token_plan.step_1", "token_plan.step_2", "token_plan.step_3",
                    "token_plan.step_4", "token_plan.step_5", "token_plan.step_all"}
@@ -2163,7 +2270,8 @@ def _token_plan(snapshot: Snapshot) -> View:
                            if not step or field.key in step_fields[step])
     visible_actions = tuple(action for action in plan_actions
                             if not step or action.key in step_actions[step]
-                            or action.key in nav_actions)
+                            or action.key in nav_actions
+                            or action.key in {_primary_key, _secondary_key})
     if step:
         table = Table(("模型", "上游", "目录", "探针", "未命中", "命中", "输出",
                        "本机底价", "云端建议价", "生效来源"),

@@ -327,7 +327,8 @@ class BidBook:
                             for model, item in bids.items()})
 
     # ── 预览与上报
-    def report_payload(self, *, upstream_id: str = "") -> dict[str, Any]:
+    def report_payload(self, *, upstream_id: str = "",
+                       include_vectors: bool = True) -> dict[str, Any]:
         """「将上报什么」的确定性形状（契约字段名以 CHG §2 / P9 为准）。
 
         ``models[]`` 每项 ``{model, min_price}``；``min_price`` 用字符串（钱不用 float 传）。
@@ -348,9 +349,10 @@ class BidBook:
             "upstream_id": str(upstream_id or ""),
             "unit": "usd_per_mtok",
             "models": models,
-            "price_vectors": price_vectors,
             "paths": list(facts.UPSTREAM_BID_REPORT_PATHS),
         }
+        if include_vectors:
+            payload["price_vectors"] = price_vectors
         if not models:
             payload["reason"] = "no_bid"
         return payload
