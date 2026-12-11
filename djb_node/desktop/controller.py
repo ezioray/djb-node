@@ -1400,40 +1400,57 @@ class DesktopController:
                 + tail + "。", ["upstream_secret"])
 
     def _act_token_plan_save_price(self, *, confirm=None) -> ActionResult:
-        """第 3 步：把「最低申报价」写进选中那一行（本地账本，不上报）。"""
+        """第 3 步：把三价（或旧单价格）写进选中那一行（本地账本，不上报）。"""
         model = str(self.selected.get("token_plan") or "").strip()
         price = str(self.drafts.get("min_price") or "").strip()
+        miss = str(self.drafts.get("price_in_cache_miss") or "").strip()
+        hit = str(self.drafts.get("price_in_cache_hit") or "").strip()
+        out = str(self.drafts.get("price_out") or "").strip()
+        three = any((miss, hit, out))
         if not model:
             return ActionResult("先在上面的表格里选一行模型", ok=False)
         # 2026-11-20 owner：**设价时必须提醒 15% 分成**。
         # 这里把三件事一次说清：最低价的含义（低于不成交）、高于时按最优价成交、
         # 平台费加在客户侧（你按报价结算）。费率来自 facts（服务端策略快照口径）。
-        if confirm is not None and str(price or "").strip():
+        if confirm is not None and (three or str(price or "").strip()):
             fee = facts.SERVICE_FEE_BPS
-            text = ("保存「" + model + "」的最低申报价 " + str(price).strip() + " USD / 百万 token？\n\n"
+            quote_text = (("未命中 " + miss + " / 命中 " + hit + " / 输出 " + out)
+                          if three else str(price).strip())
+            text = ("保存「" + model + "」的三价 " + quote_text + " USD / 百万 token？\n\n"
                     "成交规则：低于这个价不成交；撮合到更高价时按**最优价**成交（你按成交价结算）。\n\n"
                     "平台服务费 " + format(facts.service_fee_percent(), "g") + "%"
                     "（fee_mode=add，" + str(fee) + "bp，以成交时服务端快照为准）：\n"
                     "    客户实付 = 你的报价 × " + format(1 + fee / 10000.0, "g") + "\n"
-                    "    例：报价 " + str(price).strip() + " → 客户实付约 "
-                    + facts.customer_pay_text(str(price).strip()) + "\n\n"
-                    "平台费不从你的报价里倒扣。")
+                    + (("    例：报价 " + str(price).strip() + " → 客户实付约 "
+                        + facts.customer_pay_text(str(price).strip()) + "\n\n")
+                       if not three else "\n")
+                    + "平台费不从你的报价里倒扣。")
             try:
                 if not confirm(text):
                     return ActionResult("已取消保存（价格未变）", ok=False, effect="cancelled")
             except TypeError:                      # 测试里的 confirm 可能只收位置参数
                 pass
         try:
-            saved = self._bids().set_price(model, price)
+            if three:
+                saved = self._bids().set_prices(model, miss, hit, out)
+            else:
+                saved = {"price_out": self._bids().set_price(model, price)}
         except ValueError as exc:
             return ActionResult(str(exc), ok=False)
         except RuntimeError as exc:
             return ActionResult("保存失败：" + str(exc), ok=False)
-        self.drafts.pop("min_price", None)
-        if not saved:
+        for key in ("min_price", "price_in_cache_miss", "price_in_cache_hit", "price_out"):
+            self.drafts.pop(key, None)
+        if not any(saved.values()):
             return ActionResult("已移除「" + model + "」的底价（这一行不再申报）",
                                 effect="refresh")
-        return ActionResult("已保存「" + model + "」底价：" + saved
+        if three:
+            detail = ("未命中 " + str(saved.get("price_in_cache_miss"))
+                      + " / 命中 " + str(saved.get("price_in_cache_hit"))
+                      + " / 输出 " + str(saved.get("price_out")))
+        else:
+            detail = "输出 " + str(saved.get("price_out"))
+        return ActionResult("已保存「" + model + "」三价：" + detail
                             + " USD / 百万 token（只在本机，未上报）", effect="refresh")
 
     def _act_token_plan_preview_report(self, *, confirm=None) -> ActionResult:
@@ -1498,6 +1515,10 @@ class DesktopController:
             self.set_bid_report("fail", text)
             return ActionResult(text, ok=False)
         prices = {str(model): str(item["min_price"]) for model, item in ledger.items()}
+        try:
+            vectors = book.vector_prices()
+        except Exception:
+            vectors = {}
         store = getattr(book, "store", None)
         if store is None:
             return ActionResult("本机数据库不可用：无法读取上游模型清单（未发送任何内容）",
@@ -1505,7 +1526,8 @@ class DesktopController:
         try:
             period = quotes_mod.resolve_period(config)
             plan = quotes_mod.plan_quotes(UpstreamManager(store, credentials),
-                                          now=utcnow(), period_s=period, prices=prices)
+                                          now=utcnow(), period_s=period, prices=prices,
+                                          vectors=vectors)
         except UsageError as exc:
             text = ("发布周期 / TTL 配置不合法，本轮未发送：" + str(exc.message)
                     + "。先到「本机设置」修正 quotes.period_s / quotes.ttl_s 再试。")

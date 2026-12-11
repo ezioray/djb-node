@@ -746,3 +746,16 @@ def test_djb_effort_not_in_whitelist_leak(paths, credentials):
     # 默认关：djb_effort 只进 ChannelJob，不进上游 body
     assert "djb_effort" not in chat.calls[0]["body"]
     assert "reasoning_effort" not in chat.calls[0]["body"]
+
+
+# ─────────────────────────────────────────────────────────── 缓存 token（TOKENPLAN v1）
+def test_cache_usage_normalises_openai_anthropic_deepseek():
+    from djb_node.channel import _cache_from_usage
+
+    assert _cache_from_usage({"prompt_tokens_details": {"cached_tokens": 800}},
+                             1000) == (800, 200, 0)
+    assert _cache_from_usage({"input_tokens": 1000, "cache_read_input_tokens": 500,
+                              "cache_creation_input_tokens": 200}, 1000) == (500, 1000, 200)
+    assert _cache_from_usage({"prompt_cache_hit_tokens": 300,
+                              "prompt_cache_miss_tokens": 700}, 1000) == (300, 700, 0)
+    assert _cache_from_usage({"prompt_tokens": 1000}, 1000) is None

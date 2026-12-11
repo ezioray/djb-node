@@ -1805,6 +1805,7 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
     这一列是客户判断「我填的价到底有没有生效」的唯一依据，不许留空也不许写「未知」）。
     """
     local = bids.get("rows") if isinstance(bids.get("rows"), Mapping) else {}
+    vectors = bids.get("vectors") if isinstance(bids.get("vectors"), Mapping) else {}
     cloud = bids.get("cloud") if isinstance(bids.get("cloud"), Mapping) else {}
     cloud_state = str(cloud.get("state") or "")
     cloud_pending = cloud_state != "ok"
@@ -1823,6 +1824,11 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
             continue
         entry = local.get(model)
         price = str(entry.get("min_price") or "") if isinstance(entry, Mapping) else ""
+        vector = vectors.get(model) if isinstance(vectors.get(model), Mapping) else {}
+        # v1 账本没有三价：三列都退回 min_price，不把「未设置」伪装成 0。
+        miss = str(vector.get("price_in_cache_miss") or price or "")
+        hit = str(vector.get("price_in_cache_hit") or price or "")
+        out = str(vector.get("price_out") or price or "")
         if cloud_pending & bool(price):
             source = ("本机底价（云端暂无建议价）" if cloud_state == "empty"
                       else "本机底价（云端未开通）")
@@ -1832,16 +1838,20 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
             source = BID_SOURCE_TEXT["none"]
         probe = ("✓ 可公告" if item.get("announceable") else
                  "✗ " + str(item.get("probe_error_class") or "未通过"))
+        def _fmt(value: str) -> str:
+            return (value + " 元/百万") if value else "未设价"
+
         rows.append(Row((model,
                          _short_id(str(item.get("upstream_id") or ""), 10) or "—",
                          "✓" if item.get("canonical") else "未映射",
                          probe,
+                         _fmt(miss), _fmt(hit), _fmt(out),
                          (price + " 元/百万") if price else "未设价",
                          _suggested_price_text(suggested.get(model)),
                          source),
                         key=model,
                         tone="default" if price else "muted",
-                        # 7 列无法压成 3 列而不错位；紧凑视图宁可整表横滚。
+                        # 三价 + 旧字段 + 云端建议，列多；紧凑视图宁可整表横滚也不压错位。
                         narrow=()))
     return rows
 
@@ -1915,8 +1925,9 @@ def _token_plan(snapshot: Snapshot) -> View:
     notes.append("验证状态来自本机探针（L2 推理通过）；"
                  "未验证的模型不可供，也不会产生共享收益；复检超窗只降分级。")
     notes.append("「最大 QPS」是本机按并发上限分摊给已验证模型的数值（公告口径），不是实测吞吐。")
-    notes.append("逐模型底价最小 0.01（USD / 百万 token）：填 0 会被云端当「未申报」直接跳过，"
-                 "所以本机就先拦下。")
+    notes.append("逐模型三价（USD / 百万 token）：未命中=普通输入，命中=缓存输入，"
+                 "输出=生成；命中价不得高于未命中价，输出价必须 > 0。"
+                 "未设价的模型默认不共享，不会被云端当「未申报」静默跳过。")
     _ = None
     if not (snapshot.ok("access") and snapshot.ok("account")):
         notes.append("接入配置 / 账户数据暂不可用：绑定状态暂时无法确认，点「刷新」重试。")
@@ -2007,6 +2018,15 @@ def _token_plan(snapshot: Snapshot) -> View:
                     + "USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
                     + format(facts.service_fee_percent(), "g") + "%（客户实付 ×"
                     + format(1 + facts.SERVICE_FEE_BPS / 10000.0, "g") + "）")),
+        Field("输入·未命中", "", key="price_in_cache_miss", editable=True,
+              prefill=False,
+              hint="USD/百万 token，最多 6 位小数；0 = 免费输入"),
+        Field("输入·缓存命中", "", key="price_in_cache_hit", editable=True,
+              prefill=False,
+              hint="必须 ≤ 未命中价；常见为未命中的 5%–25%"),
+        Field("输出", "", key="price_out", editable=True,
+              prefill=False,
+              hint="USD/百万 token，必须 > 0；通常为输入价的 3–5 倍"),
         Field("云端覆盖", cloud_text, key="bid_cloud",
               hint="云端 > 本机 > 未设价"),
         # R2.1 ③：联通测试的**结果区**（进行中 / 成功 / 失败 + 下一步）。
@@ -2028,7 +2048,7 @@ def _token_plan(snapshot: Snapshot) -> View:
     elif ledger_rows and priced == 0:
         notes.append("本机账本里有 " + str(len(ledger_rows)) + " 条底价，但没对上当前模型表"
                      "（模型 id 不一致）：底价仍保存在本机，不会丢。")
-    notes.append("一次性上报只发已设价的模型：价格会进入撮合，TTL = 2 × 发布周期"
+    notes.append("一次性上报只发已设三价的模型：价格会进入撮合，TTL = 2 × 发布周期"
                  "（默认 120s），到期自动撤下，不会自动续期。")
     notes.append("「上报到云端」只报这一次，不打开自动上报；自动续报是另一个开关（默认关）。")
     if report_text:
@@ -2051,15 +2071,15 @@ def _token_plan(snapshot: Snapshot) -> View:
         Action("token_plan.enable_relay", "开启中继接入（一次）", group="第 2 步 · 测试与保存"),
         # F4：「点了没反应」是缺陷。这两颗不再置灰（置灰的按钮点了不播报），
         # 前提不满足时由动作回一句人话（「先在上面的表格里选一行模型」…）。
-        Action("token_plan.save_price", "保存这一行", group="第 3 步 · 定价与上报"),
-        Action("token_plan.preview_report", "预览将上报的内容", group="第 3 步 · 定价与上报"),
+        Action("token_plan.save_price", "保存这一行三价", group="第 3 步 · 三价"),
+        Action("token_plan.preview_report", "预览将上报的内容", group="第 4 步 · 核对"),
         # R8-F6：一次性上报是**真发**（点击 + 确认 → worker 逐条 POST）。
         # 未绑定 / 无底价 / 正在上报时置灰，并在 reason 里写具体原因（不再说「接口未开通」）。
         Action("token_plan.report",
                "上报中…（进行中）" if report_state == "running"
                else "上报到云端（逐模型底价）",
                enabled=not report_blocker and report_state != "running",
-               group="第 3 步 · 定价与上报", reason=report_blocker),
+               group="第 5 步 · 共享", reason=report_blocker),
     ])
     # 2026-11-19（全功能 UX 复查）：七颗按钮同一视觉权重，客户不知道「下一步是哪颗」。
     # 主操作随阶段走：没上游 → 添加上游；有上游没清单 → 读取清单；有清单 → 上报（不可用时退预览）。
@@ -2085,7 +2105,8 @@ def _token_plan(snapshot: Snapshot) -> View:
                           and str(plan.get("secret_seen") or "").strip() not in ("", "未保存"))
                   else (("下一步：点「读取模型清单并保存接入」把模型落到本机")
                         if not rows else
-                        ("下一步：在表里选一行模型 → 填最低价 → 点「保存这一行」"))),
+                        ("下一步：在表里选一行模型 → 填三价（未命中/命中/输出）"
+                         " → 点「保存这一行三价」"))),
         cards=(
             Card("共享状态", state_text, bound_text + " · 节点 " + mask_node_id(node_id),
                  "amber" if bound is False else state_tone),
@@ -2097,7 +2118,8 @@ def _token_plan(snapshot: Snapshot) -> View:
             Card("共享预算", budget, budget_meta + "（本机限额设置）", "default"),
             Card("今日已共享", shared_value, shared_meta, "mint" if used else "muted"),
         ),
-        table=Table(("模型", "上游", "目录", "探针", "本机底价", "云端建议价", "生效来源"),
+        table=Table(("模型", "上游", "目录", "探针", "未命中", "命中", "输出",
+                     "本机底价", "云端建议价", "生效来源"),
                     tuple(bid_rows),
                     narrow_hide=("目录",),
                     note=planned + ("｜" + discover_note if discover_note else ""),

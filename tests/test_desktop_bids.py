@@ -473,3 +473,77 @@ def test_token_plan_primary_follows_the_stage():
     )
     primaries3 = [a.key for a in view3.actions if a.primary]
     assert primaries3 == ["token_plan.report"]
+
+
+# ─────────────────────────────────────────────── v2 三价（TOKENPLAN v1）
+def test_v2_three_prices_round_trip_and_compat_min_price():
+    store = _Store()
+    book = bids_mod.BidBook(store)
+    written = book.set_prices("gpt-4o-mini", "0.30", "0.03", "1.20")
+    assert written == {"price_in_cache_miss": "0.3", "price_in_cache_hit": "0.03",
+                       "price_out": "1.2"}
+    loaded = book.load_vectors()["gpt-4o-mini"]
+    assert loaded["price_in_cache_miss"] == "0.3"
+    assert loaded["price_in_cache_hit"] == "0.03"
+    assert loaded["price_out"] == "1.2"
+    # 旧字段 = max(miss,out) 向上取整到分；旧云端读它不会低于三价最高分量
+    assert loaded["min_price"] == "1.2"
+    assert store.kv[bids_mod.BIDS_KV_KEY]["version"] == 2
+
+
+def test_v2_blank_miss_and_hit_mean_zero_out_is_required():
+    book = bids_mod.BidBook(_Store())
+    assert book.set_prices("m1", "", "", "0.5") == {
+        "price_in_cache_miss": "0", "price_in_cache_hit": "0", "price_out": "0.5"}
+    with pytest.raises(ValueError):
+        book.set_prices("m2", "0.3", "0.03", "")
+
+
+def test_v1_ledger_reads_as_three_equal_prices():
+    store = _Store()
+    store.set_kv(bids_mod.BIDS_KV_KEY, {"version": 1, "bids": {
+        "old": {"min_price": "0.35", "mode": "auto_best"}}})
+    item = bids_mod.BidBook(store).load_vectors()["old"]
+    assert {item["price_in_cache_miss"], item["price_in_cache_hit"],
+            item["price_out"]} == {"0.35"}
+
+
+def test_v2_report_payload_has_vectors_but_keeps_models_shape():
+    book = bids_mod.BidBook(_Store())
+    book.set_prices("gpt-4o-mini", "0.30", "0.03", "1.20")
+    payload = book.report_payload()
+    assert payload["models"] == [{"model": "gpt-4o-mini", "min_price": "1.2"}]
+    assert payload["price_vectors"] == [{
+        "model": "gpt-4o-mini", "price_in_cache_miss": "0.3",
+        "price_in_cache_hit": "0.03", "price_out": "1.2"}]
+    assert payload["schema"] == 2
+
+
+def test_save_three_prices_writes_v2_and_view_shows_three_columns():
+    store = _Store()
+    controller = _controller(_Source(store))
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller.set_draft("price_in_cache_miss", "0.30")
+    controller.set_draft("price_in_cache_hit", "0.03")
+    controller.set_draft("price_out", "1.20")
+    result = controller.action("token_plan.save_price", confirm=lambda _m: True)
+    assert result.ok and "未命中 0.3" in result.message and "输出 1.2" in result.message
+    assert controller.drafts.get("price_in_cache_miss") in (None, "")
+    vector = bids_mod.BidBook(store).load_vectors()["gpt-4o-mini"]
+    assert (vector["price_in_cache_miss"], vector["price_in_cache_hit"],
+            vector["price_out"]) == ("0.3", "0.03", "1.2")
+
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["bids"] = {"rows": {"gpt-4o-mini": {"min_price": "1.2"}},
+                    "vectors": {"gpt-4o-mini": {"price_in_cache_miss": "0.3",
+                                                "price_in_cache_hit": "0.03",
+                                                "price_out": "1.2"}},
+                    "cloud": {"state": "pending", "text": "待云端开通"},
+                    "report_blocker": "",
+                    "preview": {"models": []}}
+    snapshot.sections["token_plan"] = plan
+    view = vw.build_view("token_plan", snapshot)
+    assert "未命中" in view.table.columns and "命中" in view.table.columns \
+        and "输出" in view.table.columns
+    assert "0.03 元/百万" in view.plain_text() and "1.2 元/百万" in view.plain_text()

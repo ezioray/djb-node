@@ -1200,6 +1200,8 @@ class LocalDataSource:
         try:
             book = bids_mod.BidBook(self._store())
             block["rows"] = book.load()
+            # v2：三价单独给一份，UI 用它渲染三列；旧 rows 保持 v1 形状（兼容旧调用方）
+            block["vectors"] = book.load_vectors()
             payload = book.report_payload()
             block["preview"] = payload
         except Exception as exc:            # 库坏了：底价区降级，不影响整页

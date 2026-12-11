@@ -80,6 +80,8 @@ class QuoteRow:
     unit: str = facts.CAPACITY_UNIT
     price_max: int | None = None
     currency: str = facts.QUOTE_CURRENCY
+    #: v1 三价（字符串，USD/1M，最多 6 位小数）；None = 旧单价格行。
+    price_vector: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         # P1 兜底：即使有人手工造行，0 价也进不了发布路径（0 价 = 白送）。
@@ -91,6 +93,17 @@ class QuoteRow:
             raise UsageError("price_max 必须 ≥ price_min（云端 INV-01）")
         if isinstance(self.ttl_s, bool) or not isinstance(self.ttl_s, int) or self.ttl_s <= 0:
             raise UsageError("ttl_s 必须是正整数秒")
+        if self.price_vector is not None:
+            if set(self.price_vector) != set(VECTOR_KEYS):
+                raise UsageError("三价必须同时提供 miss/hit/out")
+            values = [price_to_micro(self.price_vector[key]) for key in VECTOR_KEYS]
+            if any(value is None for value in values):
+                raise UsageError("三价必须是十进制字符串，最多六位小数")
+            miss, hit, out = values
+            if hit > miss:
+                raise UsageError("缓存命中价不能高于未命中价")
+            if out <= 0:
+                raise UsageError("price_out 必须 > 0")
         if not str(self.unit or "").strip():
             raise UsageError("unit 不能为空（必须与容量公告逐字一致）")
 
@@ -106,6 +119,8 @@ class QuoteRow:
         }
         if self.price_max is not None:
             body["price_max"] = int(self.price_max)
+        if self.price_vector is not None:
+            body.update({key: str(value) for key, value in self.price_vector.items()})
         if node_id:
             body["node_id"] = str(node_id)
         return body
@@ -116,7 +131,9 @@ class QuoteRow:
                 "model": self.model, "unit": self.unit,
                 "price_min": int(self.price_min),
                 "price_max": None if self.price_max is None else int(self.price_max),
-                "currency": self.currency, "ttl_s": int(self.ttl_s)}
+                "currency": self.currency, "ttl_s": int(self.ttl_s),
+                "price_vector": (dict(self.price_vector)
+                                 if self.price_vector is not None else None)}
 
 
 @dataclass
@@ -209,6 +226,45 @@ def price_to_minor(text: Any) -> int | None:
     return int(minor)
 
 
+#: 三价字段顺序（与云端 QuoteRequest / 本地账本逐字一致）
+VECTOR_KEYS = ("price_in_cache_miss", "price_in_cache_hit", "price_out")
+
+
+def price_to_micro(text: Any) -> int | None:
+    """USD/1M 十进制字符串 → 整数 micro（最多 6 位小数；0 合法；非法 = None）。"""
+    if isinstance(text, bool) or text is None:
+        return None
+    if isinstance(text, int):
+        text = str(text)
+    if isinstance(text, Decimal):
+        text = str(text)
+    if not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if not raw:
+        return None
+    try:
+        amount = Decimal(raw)
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
+    if amount.as_tuple().exponent < -6:
+        return None
+    return int((amount * 1_000_000).to_integral_value())
+
+
+def vector_ask_minor(vector: Mapping[str, Any]) -> int | None:
+    """三价 → 买方单价（分）：ceil(max(micro)/10000)，至少 1 分。"""
+    values = [price_to_micro(vector.get(key)) for key in VECTOR_KEYS]
+    if any(value is None for value in values):
+        return None
+    miss, hit, out = values
+    if out <= 0 or hit > miss:
+        return None
+    return max(1, (max(miss, hit, out) + 9_999) // 10_000)
+
+
 # ─────────────────────────────────────────────────────────── 周期 / TTL 校验（P2）
 def _require_int(value: Any, name: str) -> int:
     if isinstance(value, bool):
@@ -292,7 +348,8 @@ def resolve_period(config: Any = None, *, period_s: Any = None) -> int:
 # ─────────────────────────────────────────────────────────── 生成报价行
 def plan_quotes(upstreams: UpstreamManager, *, now: Any = None,
                 period_s: Any = None, upstream_id: str | None = None,
-                prices: Mapping[str, Any] | None = None) -> QuotePlan:
+                prices: Mapping[str, Any] | None = None,
+                vectors: Mapping[str, Mapping[str, Any]] | None = None) -> QuotePlan:
     """从**可公告模型**生成一轮报价计划（纯函数，不联网）。
 
     ``prices``（R8-F6）是**可选的本机逐模型底价覆盖**（``{model: "0.35"}``）：
@@ -333,21 +390,34 @@ def plan_quotes(upstreams: UpstreamManager, *, now: Any = None,
             if not entry.fresh(moment, ttl=facts.PROBE_FRESH_AFTER_S):
                 plan.skip(SKIP_STALE)
                 continue
-            raw_price = (prices[entry.id]
-                         if prices is not None and entry.id in prices
-                         else entry.min_price)
-            if raw_price is None:
-                plan.skip(SKIP_ZERO_PRICE)
-                continue
-            minor = price_to_minor(raw_price)
-            if minor is None:
-                plan.skip(SKIP_INVALID_PRICE)
-                continue
-            if minor <= 0:
-                plan.skip(SKIP_ZERO_PRICE)
-                continue
-            row = QuoteRow(upstream_id=record.id, access=record.access_type,
-                           model=entry.id, price_min=minor, ttl_s=plan.ttl_s)
+            vector = vectors.get(entry.id) if vectors is not None else None
+            if vector is not None:
+                # 三价优先：miss/hit/out 都按 micro 解析；ask 由 max 向上取整到分。
+                ask = vector_ask_minor(vector)
+                if ask is None:
+                    plan.skip(SKIP_INVALID_PRICE)
+                    continue
+                row = QuoteRow(
+                    upstream_id=record.id, access=record.access_type, model=entry.id,
+                    price_min=ask, price_max=ask, ttl_s=plan.ttl_s,
+                    price_vector={key: str(vector.get(key, "")).strip()
+                                  for key in VECTOR_KEYS})
+            else:
+                raw_price = (prices[entry.id]
+                             if prices is not None and entry.id in prices
+                             else entry.min_price)
+                if raw_price is None:
+                    plan.skip(SKIP_ZERO_PRICE)
+                    continue
+                minor = price_to_minor(raw_price)
+                if minor is None:
+                    plan.skip(SKIP_INVALID_PRICE)
+                    continue
+                if minor <= 0:
+                    plan.skip(SKIP_ZERO_PRICE)
+                    continue
+                row = QuoteRow(upstream_id=record.id, access=record.access_type,
+                               model=entry.id, price_min=minor, ttl_s=plan.ttl_s)
             key = (row.access, row.model, row.unit)
             existing = planned.get(key)
             if existing is None:
@@ -363,10 +433,11 @@ def plan_quotes(upstreams: UpstreamManager, *, now: Any = None,
 
 def quote_rows(upstreams: UpstreamManager, *, now: Any = None,
                period_s: Any = None, upstream_id: str | None = None,
-               prices: Mapping[str, Any] | None = None) -> list[QuoteRow]:
+               prices: Mapping[str, Any] | None = None,
+               vectors: Mapping[str, Mapping[str, Any]] | None = None) -> list[QuoteRow]:
     """:func:`plan_quotes` 的「只要行」视图（任务单口径的入口）。"""
     return plan_quotes(upstreams, now=now, period_s=period_s,
-                       upstream_id=upstream_id, prices=prices).rows
+                       upstream_id=upstream_id, prices=prices, vectors=vectors).rows
 
 
 # ─────────────────────────────────────────────────────────── 发布

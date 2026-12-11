@@ -27,7 +27,9 @@ from . import facts
 
 #: 本地账本的 kv 键（值形状：``{"version": 1, "bids": {model: {"min_price": "0.35"}}}``）
 BIDS_KV_KEY = "rc14/model_bids"
-BIDS_SCHEMA_VERSION = 1
+#: v2：逐模型三价（miss/hit/out）。v1 旧账本读时三价都映射成 min_price，写时升 v2；
+#: 云端/旧客户端仍读 ``min_price``（= max(miss,out) 向上取整到分），降级不丢价。
+BIDS_SCHEMA_VERSION = 2
 
 #: 成交模式（原始设计）：设一个**最低价**，撮合到的最优价 ≥ 最低价就成交。
 #: 账本里显式记下来，方便以后加别的模式（如封顶价 ``fixed``）而不改历史数据。
@@ -39,8 +41,10 @@ DEFAULT_MODE = MODE_AUTO_BEST
 MIN_PRICE = Decimal("0.01")
 #: 整数位上限（云端 ``ask_min`` 口径：整数 ≤ 7 位）
 MAX_INT_DIGITS = 7
-#: 最多两位小数
+#: 单价格最多两位小数（旧 UI / 云端旧字段）
 MAX_DECIMALS = 2
+#: 三价最多六位小数（micro-USD / 1M）
+MAX_MICRO_DECIMALS = 6
 
 PRICE_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/@+\-]{1,128}$")
@@ -87,6 +91,54 @@ def parse_price(text: Any) -> Decimal:
     return value.quantize(MIN_PRICE)
 
 
+def parse_micro_price(text: Any, *, field: str = "价格", allow_zero: bool = True) -> Decimal:
+    """三价输入：十进制字符串，最多 6 位小数；默认允许 0（免费/未设置）。
+
+    ``out`` 由调用方要求 >0；``miss``/``hit`` 可以为 0（免费缓存或免费输入），
+    但仍必须是十进制字符串，不接受 float。
+    """
+    raw = str(text if text is not None else "").strip()
+    if not raw:
+        raise ValueError(ERROR_EMPTY)
+    if not PRICE_RE.match(raw):
+        raise ValueError(ERROR_FORMAT + "（最多六位小数）")
+    whole, _, frac = raw.partition(".")
+    if len(frac) > MAX_MICRO_DECIMALS:
+        raise ValueError(ERROR_FORMAT + "（最多六位小数）")
+    if len(whole.lstrip("0") or "") > MAX_INT_DIGITS:
+        raise ValueError(ERROR_TOO_BIG)
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:                                # pragma: no cover - 正则已挡
+        raise ValueError(ERROR_FORMAT) from None
+    if value < 0:
+        raise ValueError(ERROR_ZERO)
+    if value == 0 and not allow_zero:
+        raise ValueError(ERROR_ZERO)
+    return value
+
+
+def format_micro_price(value: Any) -> str:
+    """三价展示/存储：去掉尾随 0，最多 6 位；坏值给「—」。"""
+    if value in (None, ""):
+        return "—"
+    try:
+        decimal = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return "—"
+    text = format(decimal.normalize(), "f")
+    return text if text else "0"
+
+
+def _compat_min_price(miss: Decimal, out: Decimal) -> str:
+    """旧字段 ``min_price``：max(miss,out) 向上取整到分（旧解析器只收 2 位小数）。"""
+    value = max(miss, out)
+    cents = value.quantize(Decimal("0.01"), rounding="ROUND_CEILING")
+    if cents <= 0:
+        cents = MIN_PRICE
+    return format_price(cents)
+
+
 def format_price(value: Any) -> str:
     """账本里的价格原样展示（``0.35`` 不带 ``0.350`` 这种噪声）；坏值给「—」，绝不补 0。"""
     if value in (None, "", 0):
@@ -126,6 +178,48 @@ class BidBook:
             out[str(model)] = {"min_price": format_price(price)}
         return out
 
+    def load_vectors(self) -> dict[str, dict[str, str]]:
+        """读三价（v2）；v1 旧行三价都等于 ``min_price``，不丢价。
+
+        返回 ``{model: {price_in_cache_miss, price_in_cache_hit, price_out, min_price}}``。
+        坏行跳过（不猜），与 :meth:`load` 同一条纪律。
+        """
+        if self.store is None:
+            return {}
+        raw = self.store.get_kv(BIDS_KV_KEY, None)
+        bids = raw.get("bids") if isinstance(raw, Mapping) else None
+        if not isinstance(bids, Mapping):
+            return {}
+        out: dict[str, dict[str, str]] = {}
+        for model, item in bids.items():
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                legacy = parse_price(item.get("min_price"))
+                miss = parse_micro_price(item.get("price_in_cache_miss", legacy),
+                                         field="price_in_cache_miss")
+                hit = parse_micro_price(item.get("price_in_cache_hit", legacy),
+                                        field="price_in_cache_hit")
+                out_price = parse_micro_price(item.get("price_out", legacy),
+                                              field="price_out", allow_zero=False)
+                if hit > miss:
+                    continue
+            except ValueError:
+                continue
+            out[str(model)] = {
+                "price_in_cache_miss": format_micro_price(miss),
+                "price_in_cache_hit": format_micro_price(hit),
+                "price_out": format_micro_price(out_price),
+                "min_price": format_price(legacy),
+            }
+        return out
+
+    def vector_prices(self) -> dict[str, dict[str, str]]:
+        """给 ``quotes.plan_quotes`` 的三价覆盖表（不含 min_price 兼容字段）。"""
+        return {model: {key: item[key] for key in
+                        ("price_in_cache_miss", "price_in_cache_hit", "price_out")}
+                for model, item in self.load_vectors().items()}
+
     def price_of(self, model: str) -> str:
         return str((self.load().get(str(model)) or {}).get("min_price") or "")
 
@@ -150,19 +244,48 @@ class BidBook:
         return str(item.get("mode") or DEFAULT_MODE)
 
     # ── 写
-    def set_price(self, model: str, text: Any) -> str:
-        """设一行的底价；返回规范化后的价格文本。空串 = 移除这一行。"""
+    def set_prices(self, model: str, miss: Any, hit: Any, out: Any) -> dict[str, str]:
+        """设一行三价；返回落盘后的三价（字符串）。空字符串 = 移除这一行。
+
+        ``out`` 必须 >0；``hit <= miss``；三者都允许 0（除 out）。``min_price``
+        兼容字段 = max(miss,out) 向上取整到分，旧云端/旧账本仍能读。
+        """
         model_id = normalize_model(model)
-        bids = self.load()
+        texts = [str(miss if miss is not None else "").strip(),
+                 str(hit if hit is not None else "").strip(),
+                 str(out if out is not None else "").strip()]
+        if not any(texts):
+            self.remove(model_id)
+            return {}
+        # 抽屉允许 miss/hit 留空（= 0，表示免费/没有缓存价）；out 必填且 >0。
+        miss_d = parse_micro_price(texts[0] or "0", field="price_in_cache_miss")
+        hit_d = parse_micro_price(texts[1] or "0", field="price_in_cache_hit")
+        out_d = parse_micro_price(texts[2], field="price_out", allow_zero=False)
+        if hit_d > miss_d:
+            raise ValueError("缓存命中价不能高于未命中价")
+        item = {
+            "price_in_cache_miss": format_micro_price(miss_d),
+            "price_in_cache_hit": format_micro_price(hit_d),
+            "price_out": format_micro_price(out_d),
+            "min_price": _compat_min_price(miss_d, out_d),
+            "mode": DEFAULT_MODE,
+        }
+        bids = self.load_vectors()
+        bids[model_id] = item
+        self._save_vectors(bids)
+        return {key: item[key] for key in ("price_in_cache_miss", "price_in_cache_hit",
+                                           "price_out")}
+
+    def set_price(self, model: str, text: Any) -> str:
+        """设单价格（旧入口）：三价都写同一个值；空串 = 移除这一行。"""
+        model_id = normalize_model(model)
         raw = str(text or "").strip()
         if not raw:
-            bids.pop(model_id, None)
-            self._save(bids)
+            self.remove(model_id)
             return ""
         price = parse_price(raw)
-        bids[model_id] = {"min_price": format_price(price), "mode": DEFAULT_MODE}
-        self._save(bids)
-        return bids[model_id]["min_price"]
+        written = self.set_prices(model_id, price, price, price)
+        return written["price_out"]
 
     def remove(self, model: str) -> bool:
         model_id = str(model or "").strip()
@@ -175,15 +298,27 @@ class BidBook:
     def clear(self) -> None:
         self._save({})
 
-    def _save(self, bids: Mapping[str, Mapping[str, Any]]) -> None:
+    def _save_vectors(self, bids: Mapping[str, Mapping[str, Any]]) -> None:
         if self.store is None:
             raise RuntimeError("本机数据库不可用（没有 store）：底价无法保存")
         self.store.set_kv(BIDS_KV_KEY, {
             "version": BIDS_SCHEMA_VERSION,
-            "bids": {str(model): {"min_price": str(item["min_price"]),
-                                  "mode": str(item.get("mode") or DEFAULT_MODE)}
-                     for model, item in bids.items()},
+            "bids": {str(model): {
+                "min_price": str(item["min_price"]),
+                "price_in_cache_miss": str(item.get("price_in_cache_miss")
+                                           or item["min_price"]),
+                "price_in_cache_hit": str(item.get("price_in_cache_hit")
+                                          or item["min_price"]),
+                "price_out": str(item.get("price_out") or item["min_price"]),
+                "mode": str(item.get("mode") or DEFAULT_MODE),
+            } for model, item in bids.items()},
         })
+
+    def _save(self, bids: Mapping[str, Mapping[str, Any]]) -> None:
+        """旧入口：只给 min_price 时三价写同值。"""
+        self._save_vectors({model: {"min_price": str(item["min_price"]),
+                                    "mode": str(item.get("mode") or DEFAULT_MODE)}
+                            for model, item in bids.items()})
 
     # ── 预览与上报
     def report_payload(self, *, upstream_id: str = "") -> dict[str, Any]:
@@ -192,14 +327,22 @@ class BidBook:
         ``models[]`` 每项 ``{model, min_price}``；``min_price`` 用字符串（钱不用 float 传）。
         没有底价时给空数组 + ``reason``，让 UI 说「还没有可上报的底价」，而不是发个空包。
         """
-        bids = self.load()
+        bids = self.load_vectors()
+        # 旧字段 models 保持 v1 形状（min_price），新字段 price_vectors 承载三价：
+        # 这样旧测试/旧预览消费方逐字兼容，新上报器按 price_vectors 发三价。
         models = [{"model": model, "min_price": str(item["min_price"])}
                   for model, item in sorted(bids.items())]
+        price_vectors = [{"model": model,
+                          "price_in_cache_miss": str(item["price_in_cache_miss"]),
+                          "price_in_cache_hit": str(item["price_in_cache_hit"]),
+                          "price_out": str(item["price_out"])}
+                         for model, item in sorted(bids.items())]
         payload: dict[str, Any] = {
             "schema": BIDS_SCHEMA_VERSION,
             "upstream_id": str(upstream_id or ""),
             "unit": "usd_per_mtok",
             "models": models,
+            "price_vectors": price_vectors,
             "paths": list(facts.UPSTREAM_BID_REPORT_PATHS),
         }
         if not models:

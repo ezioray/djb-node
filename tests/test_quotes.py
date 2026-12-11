@@ -539,3 +539,31 @@ def test_cli_quotes_reads_ledger_price_when_bid_flag_on(ready, store, capsys):
     save_config(ready, config)
     assert main(["quotes", "show", "--json"]) == 0
     assert _json_out(capsys)["rows"][0]["price_min"] == 35
+
+
+# ─────────────────────────────────────────────────────────── 三价（TOKENPLAN v1）
+def test_plan_quotes_uses_vector_and_derives_cent_ask(store, manager):
+    _seed(store, models=[{"id": "gpt-4o", "min_price": "0.5"}])
+    plan = quotes.plan_quotes(
+        manager, now=utcnow(), period_s=60,
+        prices={"gpt-4o": "0.5"},
+        vectors={"gpt-4o": {"price_in_cache_miss": "0.30",
+                            "price_in_cache_hit": "0.03", "price_out": "1.20"}})
+    assert [row.model for row in plan.rows] == ["gpt-4o"]
+    row = plan.rows[0]
+    assert row.price_min == 120 and row.price_max == 120
+    assert row.price_vector == {"price_in_cache_miss": "0.30",
+                                "price_in_cache_hit": "0.03", "price_out": "1.20"}
+    payload = row.payload()
+    assert payload["price_in_cache_miss"] == "0.30"
+    assert payload["price_out"] == "1.20"
+    assert plan.to_dict()["rows"][0]["price_vector"]["price_out"] == "1.20"
+
+
+def test_bad_vector_is_not_published(store, manager):
+    _seed(store, models=[{"id": "gpt-4o", "min_price": "0.5"}])
+    plan = quotes.plan_quotes(
+        manager, now=utcnow(), period_s=60,
+        vectors={"gpt-4o": {"price_in_cache_miss": "0.30",
+                            "price_in_cache_hit": "0.40", "price_out": "1.20"}})
+    assert plan.rows == [] and plan.skipped.get(quotes.SKIP_INVALID_PRICE) == 1
