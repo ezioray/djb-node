@@ -36,5 +36,5 @@
     cli.py        djb 全命令面
 """
 
-__version__ = "0.6.3"
+__version__ = "0.6.8"
 MODULE_ID = "M15"
