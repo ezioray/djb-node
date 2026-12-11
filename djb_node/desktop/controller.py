@@ -322,6 +322,9 @@ class DesktopController:
     #: R8（F6）：一次性上报的界面状态（唯一来源；视图只读）。
     #: 形状：``{"state": "idle"|"running"|"ok"|"fail", "text": …, "at": …}``
     bid_report: Mapping[str, Any] | None = None
+    #: 五步向导当前步：0=全部；1=接入，2=测试保存，3=三价，4=核对，5=共享。
+    #: 只影响页面显示，不改任何数据；默认 0 保留完整页面（旧截图/测试不抖动）。
+    token_plan_step: int = 0
     #: CR-20261119-CLIENT-TOKENPLAN-NOOP F3：最近一次「读取模型清单」的**人话结论**
     #: （读到几个 + 有没有落成上游）。写进视图 note，不再依赖会被下一次刷新播报覆盖的状态条。
     discover_message: str = ""
@@ -426,6 +429,10 @@ class DesktopController:
             # R8（F6）：一次性上报结果常驻本页（状态条会被下一轮刷新覆盖）
             merged_plan["report"] = dict(self.bid_report
                                          or {"state": "idle", "text": "", "at": ""})
+            # 持续共享（daemon 自动续报）：只读本机 flag，视图不自己猜
+            merged_plan["auto_report"] = self.auto_report_state()
+            # 五步向导当前步：0=全部（默认保留完整表格），1..5=只看这一步
+            merged_plan["step"] = int(self.token_plan_step or 0)
             sections["token_plan"] = merged_plan
         access_sec = sections.get("access")
         if isinstance(access_sec, Mapping):
@@ -1719,6 +1726,89 @@ class DesktopController:
                      for name in classes]
             text += "。失败 " + str(failed) + " 条" + ("：" + "；".join(steps) if steps else "")
         return text
+
+    def auto_report_state(self) -> dict[str, Any]:
+        """持续共享（daemon 自动续报）的本机开关状态；读不到就说读不到，不编。"""
+        from .. import bids as bids_mod
+        from .. import facts as facts_mod
+        from ..config import Paths, load_config
+
+        flag = facts_mod.UPSTREAM_BID_FLAG
+        home = getattr(self.source, "_home", None)
+        if not home:
+            return {"state": "unknown", "enabled": False, "flag": flag,
+                    "text": "本机配置目录不可用：无法确认持续共享开关"}
+        try:
+            config = load_config(Paths(str(home)))
+            enabled = bool(bids_mod.report_enabled(config))
+        except Exception as exc:                        # 配置坏了：不冒充已开启
+            return {"state": "unknown", "enabled": False, "flag": flag,
+                    "text": "持续共享状态读不到（" + type(exc).__name__ + "）"}
+        return {"state": "on" if enabled else "off", "enabled": enabled, "flag": flag,
+                "text": ("持续共享已开启：daemon 按本机三价自动续报；关掉开关或暂停接单即停"
+                         if enabled else
+                         "持续共享未开启：现在只能点「上报到云端」一次性上报，到期不续")}
+
+    def _set_auto_report(self, enabled: bool) -> ActionResult:
+        """写本机 flag（默认关，owner/expire/rollback 在 facts 里齐全）。"""
+        from .. import facts as facts_mod
+        from ..config import Paths, load_config, save_config
+
+        home = getattr(self.source, "_home", None)
+        if not home:
+            return ActionResult("本机配置目录不可用：持续共享开关未改动", ok=False)
+        try:
+            config = load_config(Paths(str(home)))
+            extra = dict(config.extra or {})
+            flags = dict(extra.get("feature_flags") or {})
+            flags[facts_mod.UPSTREAM_BID_FLAG] = bool(enabled)
+            extra["feature_flags"] = flags
+            config.extra = extra
+            save_config(Paths(str(home)), config)
+        except Exception as exc:                        # noqa: BLE001 - 配置坏了别打崩 UI
+            return ActionResult("持续共享开关未改动（" + type(exc).__name__ + "）", ok=False)
+        if enabled:
+            return ActionResult("已开启持续共享：daemon 会按本机三价自动续报；"
+                                "暂停接单或关掉开关即停止。", effect="refresh")
+        return ActionResult("已关闭持续共享：不再自动续报；已发出的报价到期自动撤下。",
+                            effect="refresh")
+
+    def _act_token_plan_enable_auto_report(self, *, confirm=None) -> ActionResult:
+        return self._set_auto_report(True)
+
+    def _act_token_plan_disable_auto_report(self, *, confirm=None) -> ActionResult:
+        return self._set_auto_report(False)
+
+    def _act_token_plan_step(self, *, confirm=None) -> ActionResult:
+        return ActionResult("向导步骤由 token_plan.step_N 设置。", ok=False)
+
+    def _go_step(self, step: int) -> ActionResult:
+        value = int(step)
+        if value not in (0, 1, 2, 3, 4, 5):
+            return ActionResult("步骤只能是 0–5。", ok=False)
+        self.token_plan_step = value
+        if value == 0:
+            return ActionResult("已显示完整页面。", effect="refresh")
+        return ActionResult("已切到第 " + str(value) + " 步（只显示这一步要填的内容）。",
+                            effect="refresh")
+
+    def _act_token_plan_step_1(self, *, confirm=None) -> ActionResult:
+        return self._go_step(1)
+
+    def _act_token_plan_step_2(self, *, confirm=None) -> ActionResult:
+        return self._go_step(2)
+
+    def _act_token_plan_step_3(self, *, confirm=None) -> ActionResult:
+        return self._go_step(3)
+
+    def _act_token_plan_step_4(self, *, confirm=None) -> ActionResult:
+        return self._go_step(4)
+
+    def _act_token_plan_step_5(self, *, confirm=None) -> ActionResult:
+        return self._go_step(5)
+
+    def _act_token_plan_step_all(self, *, confirm=None) -> ActionResult:
+        return self._go_step(0)
 
     def _act_token_plan_add_upstream(self, *, confirm=None) -> ActionResult:
         """E（RC14 IA 拆分）：「添加上游」不再跳到「本机设置」（那里根本不能加）。

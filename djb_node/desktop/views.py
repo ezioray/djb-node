@@ -1859,6 +1859,16 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
 def _token_plan(snapshot: Snapshot) -> View:
     """共享 Token Plan：共享状态 + 我的上游 + 预算 + 今日用量 + 一个去配置的入口。"""
     plan = _section(snapshot, "token_plan")
+    try:
+        step = int(plan.get("step") or 0)
+    except (TypeError, ValueError):
+        step = 0
+    if step not in (0, 1, 2, 3, 4, 5):
+        step = 0
+    auto_report = (plan.get("auto_report") if isinstance(plan.get("auto_report"), Mapping)
+                   else {})
+    auto_on = bool(auto_report.get("enabled"))
+    auto_text = str(auto_report.get("text") or "持续共享状态读不到")
     access = _section(snapshot, "access")
     config = access.get("config") if isinstance(access.get("config"), Mapping) else {}
     binding = access.get("binding") if isinstance(access.get("binding"), Mapping) else {}
@@ -2033,6 +2043,17 @@ def _token_plan(snapshot: Snapshot) -> View:
         # 以前点完只有状态栏一闪，客户回头看页面什么都看不到（真机「点了没反应」）。
         Field("联通性", conn_text, key="connectivity_state", tone=conn_tone,
               hint=conn_next),
+        Field("持续共享", auto_text, key="auto_report",
+              tone="mint" if auto_on else "muted",
+              hint=("daemon 按本机三价自动续报；暂停接单或关掉开关即停"
+                    if auto_on else
+                    "默认关闭：一次性上报到期不续；要持续接单就打开")),
+        Field("设置进度", ("全部步骤" if step == 0 else
+                           "第 " + str(step) + " / 5 步 · " + {
+                               1: "接入", 2: "测试与保存", 3: "设置三价",
+                               4: "核对", 5: "开始共享"}[step]),
+              key="wizard_step",
+              hint="点下面的步骤按钮只看这一步；不会改任何数据"),
     )
     if bid_rows:
         planned = "已设价 " + str(priced) + " / " + str(len(bid_rows)) + " 个模型"
@@ -2080,6 +2101,16 @@ def _token_plan(snapshot: Snapshot) -> View:
                else "上报到云端（逐模型底价）",
                enabled=not report_blocker and report_state != "running",
                group="第 5 步 · 共享", reason=report_blocker),
+        (Action("token_plan.disable_auto_report", "关闭持续共享", group="第 5 步 · 共享")
+         if auto_on else
+         Action("token_plan.enable_auto_report", "开启持续共享（自动续报）",
+                group="第 5 步 · 共享")),
+        Action("token_plan.step_1", "① 接入", group="步骤导航"),
+        Action("token_plan.step_2", "② 测试与保存", group="步骤导航"),
+        Action("token_plan.step_3", "③ 三价", group="步骤导航"),
+        Action("token_plan.step_4", "④ 核对", group="步骤导航"),
+        Action("token_plan.step_5", "⑤ 共享", group="步骤导航"),
+        Action("token_plan.step_all", "显示全部", group="步骤导航"),
     ])
     # 2026-11-19（全功能 UX 复查）：七颗按钮同一视觉权重，客户不知道「下一步是哪颗」。
     # 主操作随阶段走：没上游 → 添加上游；有上游没清单 → 读取清单；有清单 → 上报（不可用时退预览）。
@@ -2097,7 +2128,70 @@ def _token_plan(snapshot: Snapshot) -> View:
         _primary_key = "token_plan.report"
     else:
         _primary_key = "token_plan.preview_report"
-    plan_actions = [replace(_a, primary=(_a.key == _primary_key)) for _a in plan_actions]
+    if step:
+        step_primary = {1: "token_plan.add_upstream", 2: "token_plan.discover",
+                        3: "token_plan.save_price", 4: "token_plan.preview_report",
+                        5: "token_plan.report"}[step]
+        plan_actions = [replace(_a, primary=(_a.key == step_primary))
+                        for _a in plan_actions]
+    else:
+        plan_actions = [replace(_a, primary=(_a.key == _primary_key)) for _a in plan_actions]
+    # 五步向导：step=0 保留完整页面（旧截图/测试不抖动）；1..5 只显示这一步。
+    step_fields = {
+        1: {"wizard_step", "protocol", "base_url", "upstream_secret"},
+        2: {"wizard_step", "protocol", "base_url", "upstream_secret", "connectivity_state"},
+        3: {"wizard_step", "min_price", "price_in_cache_miss", "price_in_cache_hit",
+            "price_out", "bid_cloud"},
+        4: {"wizard_step", "bid_cloud"},
+        5: {"wizard_step", "auto_report"},
+    }
+    step_actions = {
+        1: {"token_plan.add_upstream", "token_plan.bind_node", "token_plan.refresh",
+            "token_plan.goto_access_reset"},
+        2: {"token_plan.test_connectivity", "token_plan.discover",
+            "token_plan.enable_relay"},
+        3: {"token_plan.save_price"},
+        4: {"token_plan.preview_report"},
+        5: {"token_plan.report", "token_plan.enable_auto_report",
+            "token_plan.disable_auto_report"},
+    }
+    nav_actions = {"token_plan.step_1", "token_plan.step_2", "token_plan.step_3",
+                   "token_plan.step_4", "token_plan.step_5", "token_plan.step_all"}
+    visible_fields = tuple(field for field in fields
+                           if not step or field.key in step_fields[step])
+    visible_actions = tuple(action for action in plan_actions
+                            if not step or action.key in step_actions[step]
+                            or action.key in nav_actions)
+    if step:
+        table = Table(("模型", "上游", "目录", "探针", "未命中", "命中", "输出",
+                       "本机底价", "云端建议价", "生效来源"),
+                      tuple(bid_rows) if step in (3, 4, 5) else (),
+                      narrow_hide=("目录",),
+                      note=planned + ("｜" + discover_note if discover_note else ""),
+                      empty=("这一步先不展开模型表；点「③ 三价」或「显示全部」查看"
+                             if step in (1, 2) else
+                             "还没有模型行：先完成第 2 步"),
+                      title="上游报价")
+        second_tables = (Table(("上游", "接入", "验证状态", "模型", "最大 QPS", "最近验证"),
+                               tuple(rows) if step == 1 else (),
+                               narrow_hide=("最近验证",),
+                               note="首次验证通过的模型即持续可供（分级随复检调整）",
+                               empty="这一屏只看接入；切到「显示全部」看上游明细",
+                               title="上游接入"),)
+    else:
+        table = Table(("模型", "上游", "目录", "探针", "未命中", "命中", "输出",
+                       "本机底价", "云端建议价", "生效来源"),
+                      tuple(bid_rows),
+                      narrow_hide=("目录",),
+                      note=planned + ("｜" + discover_note if discover_note else ""),
+                      empty=("还没有模型行：填「请求地址」与「密钥」，再点「读取模型清单」。"
+                             if snapshot.ok("token_plan") else UNAVAILABLE), title="上游报价")
+        second_tables = (Table(("上游", "接入", "验证状态", "模型", "最大 QPS", "最近验证"),
+                               tuple(rows),
+                               narrow_hide=("最近验证",),
+                               note="首次验证通过的模型即持续可供（分级随复检调整）",
+                               empty=(TOKEN_PLAN_EMPTY if snapshot.ok("token_plan") else UNAVAILABLE),
+                               title="上游接入"),)
     return View(
         key="token_plan", title="提供 Token Plan",
         subtitle=(("下一步：填「请求地址」和「密钥」→ 点「测试联通性」（只探活，不保存）")
@@ -2118,19 +2212,10 @@ def _token_plan(snapshot: Snapshot) -> View:
             Card("共享预算", budget, budget_meta + "（本机限额设置）", "default"),
             Card("今日已共享", shared_value, shared_meta, "mint" if used else "muted"),
         ),
-        table=Table(("模型", "上游", "目录", "探针", "未命中", "命中", "输出",
-                     "本机底价", "云端建议价", "生效来源"),
-                    tuple(bid_rows),
-                    narrow_hide=("目录",),
-                    note=planned + ("｜" + discover_note if discover_note else ""),
-                    empty=("还没有模型行：填「请求地址」与「密钥」，再点「读取模型清单」。"
-                           if snapshot.ok("token_plan") else UNAVAILABLE), title="上游报价"),
-        tables=(Table(("上游", "接入", "验证状态", "模型", "最大 QPS", "最近验证"), tuple(rows),
-                      narrow_hide=("最近验证",),
-                      note="首次验证通过的模型即持续可供（分级随复检调整）",
-                      empty=(TOKEN_PLAN_EMPTY if snapshot.ok("token_plan") else UNAVAILABLE), title="上游接入"),),
-        fields=fields,
-        actions=tuple(plan_actions),
+        table=table,
+        tables=second_tables,
+        fields=visible_fields,
+        actions=visible_actions,
         unavailable=_missing(snapshot, ("token_plan",)),
         notes=tuple(notes),
     )

@@ -232,6 +232,52 @@ def _controller(source) -> ctrl_mod.DesktopController:
     return ctrl_mod.DesktopController(source)
 
 
+def test_wizard_step_shows_only_that_step_and_keeps_navigation():
+    """五步向导：点第 3 步只看三价；导航与主操作仍在，不把整页表格糊在客户脸上。"""
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["step"] = 3
+    snapshot.sections["token_plan"] = plan
+    view = vw.build_view("token_plan", snapshot)
+    keys = {field.key for field in view.fields}
+    assert keys == {"wizard_step", "min_price", "price_in_cache_miss",
+                    "price_in_cache_hit", "price_out", "bid_cloud"}
+    actions = {action.key: action for action in view.actions}
+    assert "token_plan.save_price" in actions
+    assert "token_plan.step_5" in actions and "token_plan.step_all" in actions
+    assert [key for key, action in actions.items() if action.primary] == [
+        "token_plan.save_price"]
+    # 默认 step=0 必须还是完整页面：旧截图/旧测试不因向导抖动
+    plain = vw.build_view("token_plan", _plan_snapshot())
+    assert "protocol" in {field.key for field in plain.fields}
+    assert "token_plan.discover" in {action.key for action in plain.actions}
+
+
+def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path):
+    """持续共享：视图只读 controller 注入的真状态；开关真的写本机 flag（默认关）。"""
+    from djb_node.config import Paths, load_config
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    controller = _controller(source)
+    view = controller.show("token_plan")
+    field = next(item for item in view.fields if item.key == "auto_report")
+    assert "未开启" in field.value
+    enable = next(action for action in view.actions
+                  if action.key == "token_plan.enable_auto_report")
+    assert enable.enabled is True
+    result = controller.action("token_plan.enable_auto_report")
+    assert result.ok and "已开启持续共享" in result.message
+    assert bids_mod.report_enabled(load_config(Paths(str(tmp_path)))) is True
+    view2 = controller.show("token_plan")
+    assert "已开启" in next(item for item in view2.fields
+                            if item.key == "auto_report").value
+    assert any(action.key == "token_plan.disable_auto_report" for action in view2.actions)
+    result2 = controller.action("token_plan.disable_auto_report")
+    assert result2.ok and "已关闭持续共享" in result2.message
+    assert bids_mod.report_enabled(load_config(Paths(str(tmp_path)))) is False
+
+
 def test_save_price_writes_local_book_and_never_reports():
     store = _Store()
     controller = _controller(_Source(store))
