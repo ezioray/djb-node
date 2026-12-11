@@ -1955,8 +1955,8 @@ def _token_plan(snapshot: Snapshot) -> View:
     #   * 绑定节点 → 账户与安全（绑定的唯一位）
     # F30（2026-11-24 真机）：七颗按钮挤一行，1360px 宽时右侧被裁（「开启中继接入」只露一半）。
     # 按「第 1 步 / 第 2 步」分组，每组一行 ≤4 颗。
-    plan_actions = [Action("token_plan.add_upstream", "添加上游（填请求地址与密钥）",
-                           primary=True, group="第 1 步 · 接入")]
+    plan_actions = [Action("token_plan.add_upstream", "添加模型服务（填地址与密钥）",
+                           primary=True, group="第 2 步 · 接入模型服务")]
     if retired:
         # 清退恢复不在本页直接重启（危险动作留在「接入配置」页二次确认）；
         # 这里只给唯一入口，避免客户在 Token Plan 页反复点「上报」。
@@ -1965,12 +1965,12 @@ def _token_plan(snapshot: Snapshot) -> View:
                                    group="需要处理", nav="access", danger=True))
     if bound is True:
         plan_actions.append(Action("token_plan.bind_node", "已绑定这台电脑", enabled=False,
-                                   group="第 1 步 · 接入",
+                                   group="第 1 步 · 绑定电脑",
                                    reason="已绑定 · 解绑/换绑在「账户与安全」"))
     else:
         plan_actions.append(Action("token_plan.bind_node", "绑定这台电脑（拿共享收益）",
-                                   group="第 1 步 · 接入"))
-    plan_actions.append(Action("token_plan.refresh", "刷新", group="第 1 步 · 接入"))
+                                   group="第 1 步 · 绑定电脑"))
+    plan_actions.append(Action("token_plan.refresh", "刷新", group="第 1 步 · 绑定电脑"))
 
     # ── RC14 I/J：一 Key 多模型 + 逐模型底价（三步同页）
     bids = plan.get("bids") if isinstance(plan.get("bids"), Mapping) else {}
@@ -2136,32 +2136,33 @@ def _token_plan(snapshot: Snapshot) -> View:
         # 2026-11-20：「测试联通」独立成一步 —— 先探活（只读、不写盘），
         # 拿到「N 个模型 / X ms」再决定要不要保存接入。
         Action("token_plan.test_connectivity",
-               "测试中…（进行中）" if conn_state == "running" else "测试联通性",
-               group="第 2 步 · 测试与保存",
+               "测试中…（进行中）" if conn_state == "running" else "测试连接",
+               group="第 2 步 · 接入模型服务",
                enabled=conn_state != "running",
                reason="正在测试这一条：结果出来会自动更新（不用重复点）"
                if conn_state == "running" else ""),
-        Action("token_plan.discover", "读取模型清单并保存接入", group="第 2 步 · 测试与保存"),
+        Action("token_plan.discover", "保存接入并读取模型", group="第 3 步 · 读取模型"),
         # relay 接入开关默认关闭；以前只在 CLI 报错可见，GUI 表现为「点了没反应」。
         # 这里给一键开启（flag 自带 owner/expire/rollback，失败会回话）。
-        Action("token_plan.enable_relay", "开启中继接入（一次）", group="第 2 步 · 测试与保存"),
+        Action("token_plan.enable_relay", "本机代理（高级）", group="第 2 步 · 接入模型服务"),
         # F4：「点了没反应」是缺陷。这两颗不再置灰（置灰的按钮点了不播报），
         # 前提不满足时由动作回一句人话（「先在上面的表格里选一行模型」…）。
-        Action("token_plan.open_price_drawer", "打开三价抽屉（当前行）",
-               group="第 3 步 · 三价"),
-        Action("token_plan.save_price", "保存这一行三价", group="第 3 步 · 三价"),
-        Action("token_plan.preview_report", "预览将上报的内容", group="第 4 步 · 核对"),
+        Action("token_plan.open_price_drawer", "设置这一行价格",
+               group="第 4 步 · 设置价格"),
+        Action("token_plan.save_price", "保存这一行价格", group="第 4 步 · 设置价格"),
+        Action("token_plan.preview_report", "预览共享内容", group="第 5 步 · 开始共享"),
         # R8-F6：一次性上报是**真发**（点击 + 确认 → worker 逐条 POST）。
         # 未绑定 / 无底价 / 正在上报时置灰，并在 reason 里写具体原因（不再说「接口未开通」）。
         Action("token_plan.report",
                "上报中…（进行中）" if report_state == "running"
-               else "上报到云端（逐模型底价）",
+               else "确认开始共享",
                enabled=not report_blocker and report_state != "running",
-               group="第 5 步 · 共享", reason=report_blocker),
-        (Action("token_plan.disable_auto_report", "关闭持续共享", group="第 5 步 · 共享")
+               group="第 5 步 · 开始共享", reason=report_blocker),
+        (Action("token_plan.disable_auto_report", "暂停持续共享",
+                group="第 5 步 · 开始共享")
          if auto_on else
-         Action("token_plan.enable_auto_report", "开启持续共享（自动续报）",
-                group="第 5 步 · 共享")),
+         Action("token_plan.enable_auto_report", "开启持续共享（自动续期）",
+                group="第 5 步 · 开始共享")),
         Action("token_plan.step_1", "① 绑定电脑", group="步骤导航"),
         Action("token_plan.step_2", "② 接入模型服务", group="步骤导航"),
         Action("token_plan.step_3", "③ 读取模型", group="步骤导航"),
@@ -2268,6 +2269,12 @@ def _token_plan(snapshot: Snapshot) -> View:
                    "token_plan.step_4", "token_plan.step_5", "token_plan.step_all"}
     visible_fields = tuple(field for field in fields
                            if not step or field.key in step_fields[step])
+    # 动作条按步骤顺序分组：同名分组必须连续，否则 1360px 下会出现三个「第 2 步」标题。
+    _group_order = ("第 1 步 · 绑定电脑", "第 2 步 · 接入模型服务",
+                    "第 3 步 · 读取模型", "第 4 步 · 设置价格",
+                    "第 5 步 · 开始共享", "需要处理", "步骤导航", "步骤导航 · 后半")
+    plan_actions.sort(key=lambda _a: (_group_order.index(_a.group)
+                                      if _a.group in _group_order else len(_group_order)))
     visible_actions = tuple(action for action in plan_actions
                             if not step or action.key in step_actions[step]
                             or action.key in nav_actions
@@ -2302,6 +2309,7 @@ def _token_plan(snapshot: Snapshot) -> View:
                                note="首次验证通过的模型即持续可供（分级随复检调整）",
                                empty=(TOKEN_PLAN_EMPTY if snapshot.ok("token_plan") else UNAVAILABLE),
                                title="上游接入"),)
+    # 动作条已按步骤顺序排好（见 visible_fields 之前），这里直接返回。
     return View(
         key="token_plan", title="提供 Token Plan",
         subtitle=(("下一步：填「请求地址」和「密钥」→ 点「测试联通性」（只探活，不保存）")
