@@ -1862,14 +1862,19 @@ def _token_plan(snapshot: Snapshot) -> View:
     bound, _plan_node_id = binding_state(snapshot)
     online = str(status.get("state") or "") == "online"
     state = str(status.get("state") or "")
+    # 「清退」是云端不可逆状态：优先于 online/stopped 等进程态展示，否则客户会以为
+    # 「进程在跑」就能继续共享（实际注册已被云端拒绝）。判据用 reason_code，不用中文标签。
+    daemon = access.get("daemon") if isinstance(access.get("daemon"), Mapping) else {}
+    retired = str(daemon.get("reason_code") or "") == "retired"
     state_text, state_tone = (
+        (MARK_FAIL + " 已清退", "red") if retired else
         (MARK_DONE + " 已上线", "mint") if online else
         (MARK_WAIT + " 启动中", "amber") if state in ("starting", "updating") else
         (MARK_WAIT + " 已暂停", "amber") if state == "paused" else
         (MARK_IDLE + " 未运行", "muted") if state == "stopped" else
         (MARK_FAIL + " 错误", "red") if state == "error" else
         (MARK_UNKNOWN + " 状态未知", "muted"))
-    if not snapshot.ok("status"):
+    if not snapshot.ok("status") and not retired:
         state_text, state_tone = MARK_UNKNOWN + " 暂不可用", "muted"
     bound_text, bound_tone = (
         (_flag(True, "已绑定", "未绑定"), "mint") if bound is True else
@@ -1898,7 +1903,11 @@ def _token_plan(snapshot: Snapshot) -> View:
     shared_meta = ((str(len(receipt_rows)) + " 张收据 · 今日上限 " + _num(daily_limit))
                    if snapshot.ok("receipts") else UNAVAILABLE)
     notes: list[str] = []
-    if bound is False:
+    if retired:
+        notes.append("这台节点已被云端清退（不可逆）：旧节点不会复活。点「去接入配置重新注册」"
+                     "会用同一台机器开一个新节点 ID；拿到新 ID 后要在「账户与安全」重新绑定"
+                     "网页端，才能继续共享。")
+    if bound is False and not retired:
         notes.append("节点还没绑定：先去「账户与安全」用网页端一次性绑定码完成绑定，"
                      "再把 Token Plan 共享出去。")
     if snapshot.ok("token_plan") and not rows:
@@ -1922,6 +1931,12 @@ def _token_plan(snapshot: Snapshot) -> View:
     # 按「第 1 步 / 第 2 步」分组，每组一行 ≤4 颗。
     plan_actions = [Action("token_plan.add_upstream", "添加上游（填请求地址与密钥）",
                            primary=True, group="第 1 步 · 接入")]
+    if retired:
+        # 清退恢复不在本页直接重启（危险动作留在「接入配置」页二次确认）；
+        # 这里只给唯一入口，避免客户在 Token Plan 页反复点「上报」。
+        plan_actions.append(Action("token_plan.goto_access_reset",
+                                   "去接入配置重新注册（清退恢复）",
+                                   group="需要处理", nav="access", danger=True))
     if bound is True:
         plan_actions.append(Action("token_plan.bind_node", "已绑定这台电脑", enabled=False,
                                    group="第 1 步 · 接入",
@@ -1947,7 +1962,10 @@ def _token_plan(snapshot: Snapshot) -> View:
     report_state = str(report.get("state") or "idle")
     report_text = str(report.get("text") or "")
     report_blocker = str(bids.get("report_blocker") or "")
-    if bound is not True:
+    if retired:
+        report_blocker = ("节点已被云端清退（不可逆）：先去「接入配置」重新注册这台机器，"
+                          "拿到新节点 ID 并重新绑定后再上报底价")
+    elif bound is not True:
         report_blocker = ("节点未绑定：先到「账户与安全」用网页端绑定码完成绑定，才能上报底价"
                           if bound is False else
                           "绑定状态未知：先到「账户与安全」确认节点已绑定，再上报")
@@ -2049,7 +2067,9 @@ def _token_plan(snapshot: Snapshot) -> View:
         bool(str(plan.get("secret_seen") or "").strip()) and \
         str(plan.get("secret_seen") or "").strip() != "未保存"
     _has_models = bool(bid_rows)
-    if not _has_upstream:
+    if retired:
+        _primary_key = "token_plan.goto_access_reset"
+    elif not _has_upstream:
         _primary_key = "token_plan.add_upstream"
     elif not _has_models:
         _primary_key = "token_plan.discover"

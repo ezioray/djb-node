@@ -1193,7 +1193,7 @@ class LocalDataSource:
         """本地底价账本 + 上报闸门 + 云端覆盖（云端没开通就如实说「待云端开通」）。"""
         from .. import bids as bids_mod
         from .. import facts as facts_mod
-        from ..config import load_config
+        from ..config import Paths, load_config
         block: dict[str, Any] = {"rows": {}, "report_blocker": "", "cloud": None,
                                  "flag": facts_mod.UPSTREAM_BID_FLAG,
                                  "unit": "USD / 百万 token"}
@@ -1219,9 +1219,18 @@ class LocalDataSource:
             config = load_config(Paths(str(self._home)))
             block["report_blocker"] = bids_mod.report_blocker(config)
             block["flag_on"] = bids_mod.report_enabled(config)
-        except Exception:
-            block["report_blocker"] = "本机配置读不到：无法确认网关地址（底价只保存在本机，未上报）"
+        except Exception as exc:            # 配置读不到：底价仍在本机；报错要带类型，不能再被吞成假结论
+            detail = str(exc).splitlines()[0][:160] if str(exc) else ""
+            block["report_blocker"] = ("本机配置读不到（" + type(exc).__name__
+                                       + "）：无法确认网关地址（底价只保存在本机，未上报）")
+            block["config_error"] = type(exc).__name__
             block["flag_on"] = False
+            try:
+                from ..logging_setup import event as _event
+                _event("desktop.bids.config_unavailable", error=type(exc).__name__,
+                       detail=detail)
+            except Exception:
+                pass
         # 云端覆盖 / 生效来源（CHG §2.3：node/pricing/suggested 的 source / fallback_from）
         # 云端未开通 → 不写「未知」了事，也不假装「未覆盖」；给「待云端开通」。
         suggested = self._pricing_source()
