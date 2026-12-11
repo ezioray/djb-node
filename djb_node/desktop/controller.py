@@ -1455,14 +1455,28 @@ class DesktopController:
 
     def _act_token_plan_preview_report(self, *, confirm=None) -> ActionResult:
         """预览「将上报什么」：把本地账本摊成契约形状（不发请求）。"""
-        payload = self._bids().report_payload()
+        book = self._bids()
+        payload = book.report_payload()
         models = payload.get("models") or []
         if not models:
-            return ActionResult("本地还没有任何底价：先在表格里选行、填价、保存", ok=False)
-        lines = "、".join(str(item.get("model")) + "=" + str(item.get("min_price"))
-                         for item in models[:6])
+            return ActionResult("本地还没有任何底价：先在表格里选行、填三价、保存", ok=False)
+        try:
+            vectors = book.vector_prices()
+        except Exception:
+            vectors = {}
+        lines = []
+        for item in models[:6]:
+            model = str(item.get("model"))
+            vector = vectors.get(model) or {}
+            if vector:
+                lines.append(model + "=" + str(vector.get("price_in_cache_miss")) + "/"
+                             + str(vector.get("price_in_cache_hit")) + "/"
+                             + str(vector.get("price_out")))
+            else:
+                lines.append(model + "=" + str(item.get("min_price")))
         more = "（等 " + str(len(models)) + " 个）" if len(models) > 6 else ""
-        return ActionResult("将上报 " + str(len(models)) + " 个模型的底价：" + lines + more
+        return ActionResult("将上报 " + str(len(models)) + " 个模型的三价（未命中/命中/输出）："
+                            + "、".join(lines) + more
                             + "；上报目标：" + " / ".join(payload.get("paths") or ())
                             + "（只预览，不会发送；点「上报到云端」才真正提交）",
                             payload={"state": "preview", "payload": payload})
