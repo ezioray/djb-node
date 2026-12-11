@@ -278,6 +278,22 @@ def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path):
     assert bids_mod.report_enabled(load_config(Paths(str(tmp_path)))) is False
 
 
+def test_price_drawer_action_returns_the_selected_rows_three_prices():
+    """第 3 步抽屉：动作只回当前行三价，不写盘；保存仍走 save_price 的校验。"""
+    store = _Store()
+    bids_mod.BidBook(store).set_prices("gpt-4o-mini", "0.30", "0.03", "1.20")
+    controller = _controller(_Source(store))
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    result = controller.action("token_plan.open_price_drawer")
+    assert result.ok and result.effect == "price_drawer"
+    assert result.payload == {"model": "gpt-4o-mini",
+                              "price_in_cache_miss": "0.3",
+                              "price_in_cache_hit": "0.03",
+                              "price_out": "1.2"}
+    empty = _controller(_Source(_Store())).action("token_plan.open_price_drawer")
+    assert not empty.ok and "选一行" in empty.message
+
+
 def test_save_price_writes_local_book_and_never_reports():
     store = _Store()
     controller = _controller(_Source(store))

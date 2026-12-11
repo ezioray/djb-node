@@ -4370,6 +4370,9 @@ class DesktopApp:
                 self._on_action("account.bind")
         elif result.effect == "goto" and result.payload:
             self.show_view(str(result.payload))       # 例如「共享 Token Plan」→「接入配置」
+        elif result.effect == "price_drawer":
+            payload = result.payload if isinstance(result.payload, Mapping) else {}
+            self._open_price_drawer(payload)
         elif result.effect == "payout_submit":
             # 网络调用不许在主线程：派给 worker，结果由 _apply_payout 回投（toast + 重拉状态）
             self._start_payout_submit(str(result.payload), result.message)
@@ -4630,6 +4633,63 @@ class DesktopApp:
                                    foreground=dual.color("muted_text"))
         except Exception:                          # pragma: no cover - 控件已销毁
             pass
+
+    def _open_price_drawer(self, payload: Mapping[str, Any]) -> None:
+        """第 3 步价格抽屉：三个分量一屏填完；保存仍走 controller 的同一套校验。"""
+        tk, ttk = self._tk, self._ttk
+        model = str(payload.get("model") or "").strip()
+        if not model:
+            self._toast("先选一行模型，再打开三价抽屉", ok=False)
+            return
+        window = tk.Toplevel(self._root)
+        dual.apply(window, ttk, self._theme_name)
+        self._apply_kit_skin()
+        window.title("TokenBank / 设置三价 · " + model)
+        window.geometry("560x420")
+        window.transient(self._root)
+        body = ttk.Frame(window, padding=20)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=model, style="H2.TLabel").pack(anchor="w")
+        ttk.Label(body, text="USD / 百万 token；价格只保存在本机，保存后不会自动上报。",
+                  style="Muted.TLabel").pack(anchor="w", pady=(4, 14))
+        specs = (
+            ("未命中", "price_in_cache_miss", "普通输入（缓存没命中）"),
+            ("命中", "price_in_cache_hit", "缓存命中的输入；可填 0"),
+            ("输出", "price_out", "生成内容；必须 > 0"),
+        )
+        variables: dict[str, Any] = {}
+        for label, key, hint in specs:
+            ttk.Label(body, text=label, style="Body.TLabel").pack(anchor="w")
+            variable = tk.StringVar(value=str(payload.get(key) or ""))
+            variables[key] = variable
+            entry = ttk.Entry(body, textvariable=variable)
+            entry.pack(fill="x", pady=(2, 0))
+            ttk.Label(body, text=hint, style="Muted.TLabel").pack(anchor="w", pady=(1, 10))
+        ttk.Label(body, text="命中价不得高于未命中价；输出价必须 > 0。",
+                  style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
+        bar = ttk.Frame(body)
+        bar.pack(fill="x", side="bottom")
+
+        def save() -> None:
+            self._controller.selected["token_plan"] = model
+            self._controller.set_draft("min_price", "")
+            for key, variable in variables.items():
+                self._controller.set_draft(key, str(variable.get()).strip())
+            result = self._controller.action("token_plan.save_price", confirm=self._confirm)
+            self._toast(result.message, ok=result.ok)
+            if result.ok:
+                window.destroy()
+                self._force_next_render = True
+                try:
+                    self._render(self._controller.current(), force=True)
+                except Exception:                  # pragma: no cover - 窗口已销毁
+                    pass
+
+        ttk.Button(bar, text="取消 / Esc", command=window.destroy).pack(side="left")
+        ttk.Button(bar, text="保存三价", style="Primary.TButton",
+                   command=save).pack(side="right")
+        window.bind("<Escape>", lambda _e: window.destroy())
+        window.grab_set()
 
     def _confirm(self, message: str) -> bool:
         """二次确认（模态，键盘可达：Esc 取消，Enter 确认）。"""

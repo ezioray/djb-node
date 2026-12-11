@@ -1460,6 +1460,22 @@ class DesktopController:
         return ActionResult("已保存「" + model + "」三价：" + detail
                             + " USD / 百万 token（只在本机，未上报）", effect="refresh")
 
+    def _act_token_plan_open_price_drawer(self, *, confirm=None) -> ActionResult:
+        """第 3 步：打开当前行的三价抽屉（视图层 effect=price_drawer 渲染）。"""
+        model = str(self.selected.get("token_plan") or "").strip()
+        if not model:
+            return ActionResult("先在上面的表格里选一行模型，再打开三价抽屉", ok=False)
+        try:
+            vector = (self._bids().vector_prices() or {}).get(model) or {}
+        except Exception:
+            vector = {}
+        return ActionResult("设置「" + model + "」的三价（未命中 / 命中 / 输出）。",
+                            effect="price_drawer",
+                            payload={"model": model,
+                                     "price_in_cache_miss": str(vector.get("price_in_cache_miss") or ""),
+                                     "price_in_cache_hit": str(vector.get("price_in_cache_hit") or ""),
+                                     "price_out": str(vector.get("price_out") or "")})
+
     def _act_token_plan_preview_report(self, *, confirm=None) -> ActionResult:
         """预览「将上报什么」：把本地账本摊成契约形状（不发请求）。"""
         book = self._bids()

@@ -1771,7 +1771,8 @@ def test_token_plan_action_bar_is_grouped_by_step():
     groups = vw.action_groups(view.actions)
     assert len(groups) >= 2
     assert [t for t, _ in groups] == ["第 1 步 · 接入", "第 2 步 · 测试与保存",
-                                     "第 3 步 · 定价与上报"]
+                                     "第 3 步 · 三价", "第 4 步 · 核对",
+                                     "第 5 步 · 共享", "步骤导航", "步骤导航 · 后半"]
     for title, members in groups:
         assert len(members) <= 4, title + " 一行有 " + str(len(members)) + " 颗"
 

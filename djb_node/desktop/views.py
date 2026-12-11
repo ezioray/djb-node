@@ -2092,6 +2092,8 @@ def _token_plan(snapshot: Snapshot) -> View:
         Action("token_plan.enable_relay", "开启中继接入（一次）", group="第 2 步 · 测试与保存"),
         # F4：「点了没反应」是缺陷。这两颗不再置灰（置灰的按钮点了不播报），
         # 前提不满足时由动作回一句人话（「先在上面的表格里选一行模型」…）。
+        Action("token_plan.open_price_drawer", "打开三价抽屉（当前行）",
+               group="第 3 步 · 三价"),
         Action("token_plan.save_price", "保存这一行三价", group="第 3 步 · 三价"),
         Action("token_plan.preview_report", "预览将上报的内容", group="第 4 步 · 核对"),
         # R8-F6：一次性上报是**真发**（点击 + 确认 → worker 逐条 POST）。
@@ -2108,9 +2110,9 @@ def _token_plan(snapshot: Snapshot) -> View:
         Action("token_plan.step_1", "① 接入", group="步骤导航"),
         Action("token_plan.step_2", "② 测试与保存", group="步骤导航"),
         Action("token_plan.step_3", "③ 三价", group="步骤导航"),
-        Action("token_plan.step_4", "④ 核对", group="步骤导航"),
-        Action("token_plan.step_5", "⑤ 共享", group="步骤导航"),
-        Action("token_plan.step_all", "显示全部", group="步骤导航"),
+        Action("token_plan.step_4", "④ 核对", group="步骤导航 · 后半"),
+        Action("token_plan.step_5", "⑤ 共享", group="步骤导航 · 后半"),
+        Action("token_plan.step_all", "显示全部", group="步骤导航 · 后半"),
     ])
     # 2026-11-19（全功能 UX 复查）：七颗按钮同一视觉权重，客户不知道「下一步是哪颗」。
     # 主操作随阶段走：没上游 → 添加上游；有上游没清单 → 读取清单；有清单 → 上报（不可用时退预览）。
@@ -2150,7 +2152,7 @@ def _token_plan(snapshot: Snapshot) -> View:
             "token_plan.goto_access_reset"},
         2: {"token_plan.test_connectivity", "token_plan.discover",
             "token_plan.enable_relay"},
-        3: {"token_plan.save_price"},
+        3: {"token_plan.open_price_drawer", "token_plan.save_price"},
         4: {"token_plan.preview_report"},
         5: {"token_plan.report", "token_plan.enable_auto_report",
             "token_plan.disable_auto_report"},
