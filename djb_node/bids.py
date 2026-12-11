@@ -301,15 +301,21 @@ class BidBook:
     def _save_vectors(self, bids: Mapping[str, Mapping[str, Any]]) -> None:
         if self.store is None:
             raise RuntimeError("本机数据库不可用（没有 store）：底价无法保存")
+
+        def _price(item: Mapping[str, Any], key: str) -> str:
+            # 0 是合法三价（免费缓存/免费输入），不能用 ``or`` 把它吞成 legacy 价。
+            value = item.get(key)
+            if value is None or str(value).strip() == "":
+                value = item["min_price"]
+            return str(value)
+
         self.store.set_kv(BIDS_KV_KEY, {
             "version": BIDS_SCHEMA_VERSION,
             "bids": {str(model): {
                 "min_price": str(item["min_price"]),
-                "price_in_cache_miss": str(item.get("price_in_cache_miss")
-                                           or item["min_price"]),
-                "price_in_cache_hit": str(item.get("price_in_cache_hit")
-                                          or item["min_price"]),
-                "price_out": str(item.get("price_out") or item["min_price"]),
+                "price_in_cache_miss": _price(item, "price_in_cache_miss"),
+                "price_in_cache_hit": _price(item, "price_in_cache_hit"),
+                "price_out": _price(item, "price_out"),
                 "mode": str(item.get("mode") or DEFAULT_MODE),
             } for model, item in bids.items()},
         })

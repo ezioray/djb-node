@@ -547,3 +547,15 @@ def test_save_three_prices_writes_v2_and_view_shows_three_columns():
     assert "未命中" in view.table.columns and "命中" in view.table.columns \
         and "输出" in view.table.columns
     assert "0.03 元/百万" in view.plain_text() and "1.2 元/百万" in view.plain_text()
+
+
+def test_zero_cache_price_survives_save_and_reload():
+    """0 是合法缓存价（免费缓存），不能被 ``or`` 吞成 legacy 价。"""
+    store = _Store()
+    book = bids_mod.BidBook(store)
+    book.set_prices("gpt-4o-mini", "0", "0", "0.5")
+    loaded = book.load_vectors()["gpt-4o-mini"]
+    assert loaded["price_in_cache_miss"] == "0"
+    assert loaded["price_in_cache_hit"] == "0"
+    assert loaded["price_out"] == "0.5"
+    assert loaded["min_price"] == "0.5"
