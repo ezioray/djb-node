@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: DJB Protocol API
-  version: 1.20.0
-  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.20.0 冲正第二管理员独立认证头（覆盖 M01–M14、M16–M18）
+  version: 1.21.0
+  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.21.0 三价报价与缓存 token（覆盖 M01–M14、M16–M18）
   description: "DJB 联脑的对外可观测契约。spec 是唯一真相源：客户端 SDK、云端路由与校验、\n契约测试、文档站都从本文件生成或对照，任何一方不得绕过 spec 自行定义。\n\n- 命名空间：`/v1/*` 为 OpenAI\
     \ 兼容网关面；`/api/v1/*` 为控制面（节点/用方/协议/后台）。\n- 可用性：`x-djb-availability` 标记「不是所有部署都提供」的面；`m03` = 仅 M03 网关装配\n  （`DJB_GATEWAY_M03=1`）时挂载，默认部署返回\
     \ 404，客户端应按「端点不存在」降级。\n- 版本：URL 中的 `v1` 是**协议 MAJOR**，冻结；新 MAJOR 走新前缀（`/v2`、`/api/v2`）\n  并与旧前缀并存一个弃用周期，不得在旧前缀内做破坏性变更。\n\
@@ -15523,6 +15523,16 @@ components:
         total_tokens:
           type: integer
           minimum: 0
+        cache_hit_tokens:
+          type: integer
+          minimum: 0
+          description: '1.21.0 加性：缓存命中输入 token；缺省表示节点未上报（按全量未命中计费）。'
+        cache_miss_tokens:
+          type: integer
+          minimum: 0
+        cache_write_tokens:
+          type: integer
+          minimum: 0
     ChatCompletionResponse:
       type: object
       additionalProperties: true
@@ -15936,6 +15946,36 @@ components:
         unit:
           type: string
           description: 计量/计价单位（如 token、gpu_second、gb_hour）。
+    MicroAmount:
+      type: string
+      pattern: ^[0-9]+(\.[0-9]{1,6})?$
+      description: '1.21.0 加性：USD / 1M tokens 的十进制字符串，最多 6 位小数（micro-USD）。
+
+        只用于三价（cache miss / cache hit / output）；**不接受 float**，超精度直接 400。
+
+        '
+    PriceVector:
+      type: object
+      additionalProperties: false
+      required:
+      - in_cache_miss_micro
+      - in_cache_hit_micro
+      - out_micro
+      description: '1.21.0 加性：成交报价的三价快照（整数 micro-USD / 1M tokens）。
+
+        `cache_write` 已由客户端折进 miss，v1 不出现第 4 个分量。
+
+        '
+      properties:
+        in_cache_miss_micro:
+          type: integer
+          minimum: 0
+        in_cache_hit_micro:
+          type: integer
+          minimum: 0
+        out_micro:
+          type: integer
+          minimum: 1
     Batch:
       type: object
       additionalProperties: true
@@ -20389,6 +20429,8 @@ components:
           - B
         model:
           type: string
+        price_vector:
+          $ref: '#/components/schemas/PriceVector'
     RouteDecision:
       type: object
       additionalProperties: true
@@ -20535,10 +20577,22 @@ components:
           $ref: '#/components/schemas/Amount'
         price_max:
           $ref: '#/components/schemas/Amount'
+        price_in_cache_miss:
+          $ref: '#/components/schemas/MicroAmount'
+        price_in_cache_hit:
+          $ref: '#/components/schemas/MicroAmount'
+        price_out:
+          $ref: '#/components/schemas/MicroAmount'
         ttl_s:
           type: integer
           minimum: 1
-          description: 报价有效期（秒）；到期转 `expired`，不复活。
+          description: '报价有效期（秒）；到期转 `expired`，不复活。
+
+            1.21.0 加性：三价字段（`price_in_cache_miss` / `price_in_cache_hit` / `price_out`）
+
+            必须同时出现；全缺 = 旧单价格路径。出现时服务端派生
+
+            `price_min = price_max = ceil(max(三价)/10000)` 分，客户端传的 price_min/max 被忽略。'
         fee_mode:
           type: string
           enum:
@@ -20602,6 +20656,12 @@ components:
           $ref: '#/components/schemas/Amount'
         price_max:
           $ref: '#/components/schemas/Amount'
+        price_in_cache_miss:
+          $ref: '#/components/schemas/MicroAmount'
+        price_in_cache_hit:
+          $ref: '#/components/schemas/MicroAmount'
+        price_out:
+          $ref: '#/components/schemas/MicroAmount'
     QuoteBatchItem:
       type: object
       additionalProperties: true
@@ -20746,6 +20806,22 @@ components:
           minimum: 0
         tokens_out:
           type: integer
+          minimum: 0
+        cache_hit_tokens:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: '1.21.0 加性：旧行/旧节点为 null；hit+miss+write = tokens_in。'
+        cache_miss_tokens:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+        cache_write_tokens:
+          type:
+          - integer
+          - 'null'
           minimum: 0
         amount:
           $ref: '#/components/schemas/Amount'
