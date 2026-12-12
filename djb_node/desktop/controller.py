@@ -435,9 +435,17 @@ class DesktopController:
             # RC15-039 复核 M7：首屏只说「本机配置」，「已回读」只在切档成功且回读一致后出现
             sections["yield"] = {
                 **yield_sec,
+                # 审计 P2-4：选中态由本层注入（视图层不持有选中态），「切到选中的档位」
+                # 的启用条件要靠它——没选行时置灰 + 说原因，而不是点了才提示。
+                "selected": str(self.selected.get("yield") or ""),
                 "readback_ok": bool(self.preset_readback)
                 and str(self.preset_readback) == str(yield_sec.get("preset") or ""),
             }
+        receipts_sec = sections.get("receipts")
+        if isinstance(receipts_sec, Mapping):
+            # 审计 P2-4：同上（「校验选中收据」）
+            sections["receipts"] = {**receipts_sec,
+                                    "selected": str(self.selected.get("receipts") or "")}
         logs = sections.get("logs")
         if isinstance(logs, Mapping):
             # RC15-039 #5：级别筛选是**真的**筛（旧实现只有一句页脚承诺，页面照旧全量）。
@@ -1184,8 +1192,10 @@ class DesktopController:
         if step is None:
             state = self.onboarding_state()
             step = (state.last_step if state is not None else 1) or 1
+        # 审计 P1-2：第 2 步挂哪个绑定动作，由设备码开关决定（不猜、不写死）
         return onboarding_panel(step, bound=self._bound_flag(),
-                                upstream_count=self._upstream_count())
+                                upstream_count=self._upstream_count(),
+                                device_on=self.device_flow_enabled())
 
     def _bound_flag(self) -> bool | None:
         """引导流程的绑定态：走 :func:`views.binding_state`——**不许有第二个判定源**（#9）。"""
