@@ -78,14 +78,20 @@ def env(tmp_path: Any):
         built.close()
 
 
+def _stub_action(env: _Env, result: ActionResult) -> None:
+    """把 controller.action 换成「无论什么动作都返回这条结果」的替身。"""
+    env.controller.action = (                              # type: ignore[method-assign]
+        lambda key, *, confirm=None: result)
+
+
 # ── P1-1：派发 ≠ 登录成功
 def test_device_dispatch_does_not_report_a_successful_login(env: _Env) -> None:
     """派发设备码只该说「正在申请」，不许回原页、不许播报「已重新登录」。"""
     app = env.app
     app.show_view("receipts")
     app._return_view = "receipts"                          # noqa: SLF001 - 模拟横幅刚记下原页
-    env.controller.action = lambda key, *, confirm=None: ActionResult(   # type: ignore[method-assign]
-        "正在向云端申请设备码…（可以继续操作）", effect="refresh")
+    _stub_action(env, ActionResult("正在向云端申请设备码…（可以继续操作）",
+                                   effect="refresh"))
 
     app._on_action("account.bind_device")                  # noqa: SLF001
     env.root.update()
@@ -116,8 +122,7 @@ def test_sync_bind_code_success_still_returns_at_once(env: _Env) -> None:
     app = env.app
     app.show_view("account")
     app._return_view = "receipts"                          # noqa: SLF001
-    env.controller.action = lambda key, *, confirm=None: ActionResult(   # type: ignore[method-assign]
-        "绑定成功", ok=True, effect="reload")
+    _stub_action(env, ActionResult("绑定成功", ok=True, effect="reload"))
 
     app._on_action("account.bind")                         # noqa: SLF001
     env.root.update()
@@ -131,8 +136,7 @@ def test_bind_failure_keeps_the_page_and_the_note(env: _Env) -> None:
     app = env.app
     app.show_view("account")
     app._return_view = "earnings"                          # noqa: SLF001
-    env.controller.action = lambda key, *, confirm=None: ActionResult(   # type: ignore[method-assign]
-        "绑定没成功：短码过期", ok=False)
+    _stub_action(env, ActionResult("绑定没成功：短码过期", ok=False))
 
     app._on_action("account.bind")                         # noqa: SLF001
     env.root.update()

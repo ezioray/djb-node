@@ -88,7 +88,9 @@ def test_new_conclusion_clears_the_old_terminal_reason() -> None:
 
 def test_restore_keeps_last_reason_when_it_normalizes_a_bogus_reason() -> None:
     machine = _machine()
-    machine.restore(Snapshot(state="paused", reason="bogus", last_reason="retired"))  # type: ignore[arg-type]
+    bogus = Snapshot(state="paused", reason="bogus",   # type: ignore[arg-type]
+                    last_reason="retired")
+    machine.restore(bogus)
     assert machine.snapshot.reason is None, "非法原因照旧被清掉（既有语义）"
     assert machine.snapshot.last_reason == "retired"
 

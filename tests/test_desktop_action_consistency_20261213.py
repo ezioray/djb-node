@@ -110,7 +110,8 @@ class _Env:
         self.root.geometry("1200x800")
         self.app = app_mod.DesktopApp(self.controller, root=self.root, prefs_home=tmp_path)
         self.toasts: list[tuple[str, bool]] = []
-        self.app._toast = lambda message, ok=True: self.toasts.append((str(message), bool(ok)))  # noqa: SLF001
+        self.app._toast = (                                    # noqa: SLF001
+            lambda message, ok=True: self.toasts.append((str(message), bool(ok))))
         self.app._confirm = lambda _message: False      # noqa: SLF001
         self.app._request_refresh_async = lambda keys=None: None   # noqa: SLF001
 
