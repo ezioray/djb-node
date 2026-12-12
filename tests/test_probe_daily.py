@@ -22,7 +22,7 @@ import pytest
 from djb_node import facts
 from djb_node import probe as probe_mod
 from djb_node.config import ClientConfig
-from djb_node.quotes import SKIP_NOT_PROBED, SKIP_STALE, plan_quotes
+from djb_node.quotes import SKIP_NOT_PROBED, SKIP_STALE, SKIP_UPSTREAM, plan_quotes
 from djb_node.upstream import ModelEntry, UpstreamManager, covered
 from tests.test_daemon import _add_upstream, _daemon
 
@@ -75,14 +75,60 @@ def test_daily_slot_is_stable_and_two_rounds_fit_in_fresh_window():
 
 
 def test_daily_slot_never_schedules_a_second_round_same_day():
-    """首启在深夜（槽位回绕到凌晨）也**不会**当天再探一轮（最小间隔 20 h 兜底）。"""
+    """首启在深夜（槽位回绕到凌晨）也**不会**当天再探一轮。
+
+    * 今天的槽位还没到（23:50 之后几分钟）⇒ 太近（< 20 h）⇒ 跳过今天，排明天同一时刻；
+    * 今天的槽位已经过去（回绕到凌晨）⇒ 下一轮就是**明天的同一槽位**（固定日锚点；
+      REL066-I3：不许把 20 h 下限套到次日槽位再 +1 天）。
+    """
     moment = datetime(2026, 11, 21, 23, 50, tzinfo=timezone.utc)
     for material in ("u1", "u2", "u3", "u4", "u5", "u6"):
         offset = probe_mod.daily_slot_offset(moment, material)
         nxt = probe_mod.next_daily_at(moment, offset)
-        assert (nxt - moment).total_seconds() >= facts.PROBE_DAILY_MIN_GAP_S
+        assert nxt.date() > moment.date(), "绝不排回当天（当天最多一轮）"
         assert (nxt - moment).total_seconds() < facts.PROBE_FRESH_S
-        assert nxt.date() > moment.date()
+        assert probe_mod.seconds_of_day(nxt) == offset, "跨天同一时刻（日锚点）"
+        today_slot = moment.replace(hour=0, minute=0, second=0, microsecond=0) \
+            + timedelta(seconds=offset)
+        if today_slot > moment:
+            # 今天的槽位还没到 ⇒ 太近被跳过 ⇒ 至少隔 MIN_GAP
+            assert (nxt - moment).total_seconds() >= facts.PROBE_DAILY_MIN_GAP_S
+        else:
+            # 今天的槽位已过 ⇒ 下一轮 = 明天的同一槽位，不 +1 天
+            assert nxt == today_slot + timedelta(days=1)
+
+
+def test_retry_after_slot_keeps_next_day_same_slot():
+    """REL066-I3（现场还原）：槽位 05:39:10Z，重试 21:07Z。
+
+    修前 ``next_daily_at`` 把 20 h 最小间隔套到次日槽位（只差 8.5 h）⇒ 下一轮被推到
+    后天 ⇒ next_at≈40.5 h、跳过一整天、容量被 25 h 新鲜窗吃掉。修复后必须 = 次日同槽。
+    """
+    slot = 5 * 3600 + 39 * 60 + 10                       # 05:39:10
+    retry = datetime(2026, 12, 10, 21, 7, 0, tzinfo=timezone.utc)
+    nxt = probe_mod.next_daily_at(retry, slot)
+    assert nxt == datetime(2026, 12, 11, 5, 39, 10, tzinfo=timezone.utc), \
+        "重试后的下一轮必须是次日同一槽位，不许 +2 天（I3 漂移）"
+    assert probe_mod.seconds_of_day(nxt) == slot
+    assert (nxt - retry).total_seconds() == 24 * 3600 - (21 * 3600 + 7 * 60
+                                                         - (5 * 3600 + 39 * 60 + 10))
+    # 日锚点固定：从锚点继续排，永远是 +24 h 同一时刻
+    following = probe_mod.next_daily_at(nxt, slot)
+    assert following == nxt + timedelta(days=1)
+    assert probe_mod.seconds_of_day(following) == slot
+
+
+def test_slot_anchor_fixed_across_days_from_late_moment():
+    """跨日槽位：任何晚于槽位的时刻（重试/晚启动）连排多轮，锚点序列固定在同一时刻。"""
+    slot = 5 * 3600 + 39 * 60 + 10
+    anchors = []
+    moment = datetime(2026, 12, 10, 21, 7, 0, tzinfo=timezone.utc)
+    for _ in range(5):
+        moment = probe_mod.next_daily_at(moment, slot)
+        anchors.append(moment)
+        assert probe_mod.seconds_of_day(moment) == slot
+    expected = [anchors[0] + timedelta(days=i) for i in range(5)]
+    assert anchors == expected, "锚点必须是严格的每 24 h 同一时刻"
 
 
 def test_daily_pick_rotates_by_day_and_is_stable_within_a_day():
@@ -367,3 +413,83 @@ def test_backlog_continuation_is_capped_at_one_per_day(paths, store, credentials
         assert daemon._next_probe_at == settled, "当日不许再有续跑"
     finally:
         daemon.stop()
+
+
+# ─────────────────────────────────────────── 7) REL066-I3：槽位后重试不漂移 + 门解除
+def test_retry_after_slot_does_not_drift_to_the_day_after(paths, store, credentials,
+                                                          mock, clock):
+    """REL066-I3（daemon 级现场还原）：槽位已过之后的补探 + 1 h 重试都失败。
+
+    现场：槽位 05:39:10Z，节点 20:07 补探（失败）→ 21:07 重试（失败）→ 修前
+    ``next_at`` 被推到后天 05:39:10（≈40.5 h，20 h 下限套到次日槽位）；修复后
+    下一轮必须是**次日同一槽位**（固定日锚点，重试不再 +1 天）。
+    """
+    _add_upstream(store, mock)
+    clock.advance(20 * 3600 + 7 * 60)                              # 现场：20:07 补探
+    start = clock()
+    slot = (probe_mod.seconds_of_day(start) - 8 * 3600) % (24 * 3600)  # 槽位 8 h 前（当天已过）
+    store.set_kv(facts.PROBE_DAILY_PLAN_KEY, {
+        "next_at": (start - timedelta(hours=1)).isoformat(),  # 已到期 ⇒ 启动补探
+        "slot_offset_s": slot,
+        "day": (start - timedelta(days=1)).date().isoformat(),  # 昨天 ⇒ attempts 归零
+        "attempts": 1, "last_at": (start - timedelta(days=1)).isoformat(),
+        "last_reason": "periodic", "next_kind": "daily",
+        "last_failed": 0, "last_backlog": 0})
+    failing = {"upstream_id": "u1", "reachable": True, "latency_ms": 1.0,
+               "error_class": "timeout",
+               "model_checks": [{"model": "mock-model", "ok": False,
+                                 "error_class": "timeout"}],
+               "models": ["mock-model"], "probed": ["mock-model"],
+               "not_probed": [], "checked_at": start.isoformat()}
+    daemon = _daemon(paths, store, credentials, mock, clock=clock, config=_config(mock))
+    daemon.upstreams.probe = lambda *args, **kwargs: dict(failing)
+    daemon.start()
+    try:
+        # 20:07 启动补探失败 ⇒ 重试排 +1 h（21:07），当日额度 1/2
+        assert daemon._last_probe["reason"] == "startup"
+        assert daemon._probe_plan["next_kind"] == "retry"
+        assert daemon._probe_plan["attempts"] == 1
+        gap = (daemon._next_probe_at - clock()).total_seconds()
+        assert abs(gap - facts.PROBE_DAILY_RETRY_DELAY_S) < 2
+
+        # 21:07 重试仍失败 ⇒ 当日额度用尽 ⇒ 下一轮 = 次日同一槽位
+        clock.advance(gap + 1)
+        daemon.tick(clock())
+        assert daemon._probe_plan["attempts"] == facts.PROBE_DAILY_MAX_ATTEMPTS
+        assert daemon._probe_plan["next_kind"] == "daily"
+        nxt = daemon._next_probe_at
+        tomorrow_slot = clock().replace(hour=0, minute=0, second=0, microsecond=0) \
+            + timedelta(days=1, seconds=slot)
+        assert nxt == tomorrow_slot, "下一轮 = 次日同一槽位；不许 +2 天（REL066-I3）"
+        assert (nxt - clock()).total_seconds() < facts.PROBE_FRESH_S
+    finally:
+        daemon.stop()
+
+
+def test_successful_probe_releases_upstream_gate(paths, store, credentials, mock, clock):
+    """REL066-I3 闭环面：失败探针把上游判 rejected ⇒ 报价 ``upstream_gated``；
+    下一轮成功 ⇒ ``state=verified`` + ``last_probe_at`` 新鲜 ⇒ 报价行恢复、门解除。
+
+    （日计划不再漂移后，成功那一轮按锚点到来，本用例锁「成功轮」的门控效果本身。）
+    """
+    mock.models = ["a-model"]
+    store.add_upstream(upstream_id="u1", access_type="A2",
+                       base_url=mock.upstream_base_url,
+                       models=[{"id": name, "enabled": True, "min_price": "0.5"}
+                               for name in mock.models],
+                       credential_ref="upstream:u1", state="rejected")
+    manager = UpstreamManager(store, credentials)
+    gated = plan_quotes(manager, now=clock())
+    assert gated.rows == [], "前置：rejected ⇒ 报价行被门掉"
+    assert SKIP_UPSTREAM in gated.skipped, "前置：门因 = upstream_gated"
+
+    day = probe_mod.day_index(clock())
+    payload = manager.probe("u1", now=clock(), level="L2", daily_day=day)
+    assert payload["model_checks"] and payload["model_checks"][0]["ok"]
+    record = store.upstream("u1")
+    assert record.state == "verified", "探针通过必须把 rejected 翻回 verified"
+    assert record.last_probe_at is not None, "last_probe_at 必须新鲜"
+
+    released = plan_quotes(manager, now=clock())
+    assert released.rows, "门解除：报价行恢复"
+    assert SKIP_UPSTREAM not in released.skipped, "不许再出现 upstream_gated"

@@ -1586,7 +1586,8 @@ class Daemon:
         * ``backlog``：本轮预算没收完（还有 enabled 模型没探到）⇒ ``PROBE_BACKLOG_RETRY_S``
           后接着跑（5 s，只补缺口，不是新一轮采样）；
         * ``retry``：本轮有失败 ⇒ ``PROBE_DAILY_RETRY_DELAY_S``（默认 1 h）后补一次；
-        * ``daily``：其余情况 ⇒ 次日**同一时刻**（``next_daily_at``，最小间隔 20 h）。
+        * ``daily``：其余情况 ⇒ 次日**同一时刻**（``next_daily_at``：槽位日锚点固定；
+          20 h 最小间隔只跳过首启当天的槽位，槽位已过后不套用——REL066-I3）。
 
         后两者共用 ``PROBE_DAILY_MAX_ATTEMPTS``（= 2）的**当天额度**：额度用尽就等次日，
         绝不允许「失败 → 5 s 一轮」把额度重新烧起来（`CHG-20261121-PROBE-QUOTA-BURN` 的根因）。

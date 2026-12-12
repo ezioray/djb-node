@@ -479,23 +479,30 @@ def daily_slot_offset(moment: datetime, material: str) -> int:
 
 def next_daily_at(moment: datetime, offset_s: int, *,
                   min_gap_s: float | None = None) -> datetime:
-    """下一个 ≥ ``moment`` 且满足最小间隔的「当天 ``offset_s`` 秒」时刻。
+    """下一个「当天 ``offset_s`` 秒」的固定槽位时刻，严格**晚于** ``moment``。
+
+    槽位是**日锚点**：跨天同一时刻。最小间隔 ``min_gap_s``（默认
+    ``PROBE_DAILY_MIN_GAP_S`` = 20 h）**只作用于「今天的槽位还没到」的首启场景**——
+    槽位只差几分钟时把计划轮推到次日同一时刻 ⇒ 当日只有一轮。
+
+    REL066-I3：今天的槽位**已经过去**（槽位轮失败后的 1 h 重试、晚点重启补探都在这
+    一类）⇒ 下一轮就是**明天的同一槽位**，**不再套最小间隔**。修前把 20 h 下限套到
+    次日槽位：重试发生在槽位 4 h 之后时，次日槽位离重试不足 20 h，被再推一天 ⇒
+    日探针漂移、跳过一整天、容量被新鲜窗吃掉（next_at=40.5h 现场）。
 
     * 严格**晚于** ``moment``（等于也不算到点，避免刚探完又立刻重排）；
-    * 与 ``moment`` 的间隔不得小于 ``min_gap_s``（默认 ``PROBE_DAILY_MIN_GAP_S`` = 20 h）：
-      首启时当天槽位可能只差几分钟，本下限把计划轮推到次日 ⇒ 当日只有一轮；
     * 跨度上限由调用方保证：槽位 = 首启时刻 ± 抖动，所以相邻两轮间隔
       ∈ (24 h − 30 min, 24 h + 30 min) < ``PROBE_FRESH_S``(25 h)。
     """
     gap = facts.PROBE_DAILY_MIN_GAP_S if min_gap_s is None else float(min_gap_s)
-    candidate = moment.replace(hour=0, minute=0, second=0, microsecond=0) \
+    today_slot = moment.replace(hour=0, minute=0, second=0, microsecond=0) \
         + timedelta(seconds=int(offset_s) % (24 * 3600))
-    step = timedelta(days=1)
-    if candidate <= moment:
-        candidate += step
-    while (candidate - moment).total_seconds() < gap:
-        candidate += step
-    return candidate
+    if today_slot > moment and (today_slot - moment).total_seconds() >= gap:
+        # 今天的槽位还没到且隔得足够远：就排今天。
+        return today_slot
+    # 今天槽位已过，或今天槽位太近被跳过（首启防当日两轮）⇒ 明天的同一槽位。
+    # 这里是「槽位已过」时不再套 min_gap 的修复点：明天槽位就是下一个日锚点。
+    return today_slot + timedelta(days=1)
 
 
 def pick_daily_model(models: Iterable[str], day: int) -> str | None:
