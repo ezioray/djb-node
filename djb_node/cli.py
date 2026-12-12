@@ -43,7 +43,7 @@ from .outbox import ReceiptFactory, validate_receipt
 from .policy import summary as policy_summary
 from .relay import RelayError, RelayManager, capacity_targets
 from .secure import CredentialStore
-from .state import StateMachine, Snapshot, reason_label
+from .state import NEXT_STEP, TERMINAL_REASONS, StateMachine, Snapshot, reason_label
 from .store import ProfileRecord, Store, UpstreamRecord
 from . import bids as bids_mod
 from . import plan_router
@@ -949,6 +949,13 @@ def _offline_status(paths: Paths, store: Store) -> dict[str, Any]:
     local_models = [entry for item in manager.list()
                     for entry in manager.probe_details(item.id)]
     unreachable = _control_unreachable_reason(paths)
+    # 审计 P1-3：``stop()`` 会把 ``reason`` 清成 None（"停了"不是暂停原因），于是
+    # retired / account_frozen 这类**云端不可逆终态**在进程退出后只剩「daemon 未运行」，
+    # 界面上的「重新注册这台机器」永远置灰（自锁）。
+    # 这里只**加**三个字段（既有键的值一个都不动）：客户端在 stopped 态按它们回退展示。
+    carried = (snapshot.last_reason
+               if snapshot.state == "stopped"
+               and snapshot.last_reason in TERMINAL_REASONS else None)
     return {
         # pid 文件里有可验证的 daemon ⇒ 进程确实在跑，只是这个终端连不上控制口。
         # 「在跑」和「本终端能控制」分开说，避免运维误判节点掉线。
@@ -998,10 +1005,19 @@ def _offline_status(paths: Paths, store: Store) -> dict[str, Any]:
         "reason": snapshot.reason if snapshot.state != "stopped" else None,
         "reason_label": (reason_label(snapshot.reason)
                          if snapshot.state != "stopped" else "daemon 未运行"),
+        # P1-3：上一次停机时的结论（只有终态才非空；只增不改，旧读方忽略）
+        "last_reason": carried,
+        "last_reason_label": reason_label(carried) if carried else "",
+        # F50 既有口径：stopped 时给启动指引。唯一的**取值**变化在终态停机这一格：
+        # 旧值「djb start 启动 daemon」对已清退的节点是死循环（再起一次还是清退），
+        # 换成该终态真正需要的下一步；其余所有情况 next_step 的值一个没动。
+        "last_next_step": (NEXT_STEP.get(carried) or "") if carried else "",
         "next_step": (unreachable if unreachable
-                      else (snapshot.next_step
-                            if snapshot.state != "stopped" and snapshot.next_step
-                            else "djb start 启动 daemon")),
+                      else ((NEXT_STEP.get(carried) or "djb start 启动 daemon")
+                            if carried
+                            else (snapshot.next_step
+                                  if snapshot.state != "stopped" and snapshot.next_step
+                                  else "djb start 启动 daemon"))),
         "since": snapshot.since,
         "version": facts.CLIENT_VERSION,
         "protocol_version": facts.PROTOCOL_VERSION,
