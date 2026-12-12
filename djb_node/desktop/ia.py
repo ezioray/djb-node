@@ -92,27 +92,27 @@ class PageSpec:
     hidden: bool = False    # 不进侧栏（深链仍可达）
 
 
-#: 侧栏分组序（D17 · owner 2026-11-24 裁决）：接入 / 共享 / 收益 / 账户 / 诊断。
-SECTION_ORDER: tuple[str, ...] = ("connect", "share", "earn", "account", "diag")
+#: 侧栏分组序（owner 2026-12-12 裁决 · CR-20261212-CLIENT-NAV-RESTORE §3）：
+#: 共享 / 运行 / 收益 / 接入 / 系统。Token Plan 置顶；GPU 共享保留但不抢主路径。
+SECTION_ORDER: tuple[str, ...] = ("share", "run", "earn", "connect", "system")
 
-#: D17 落地：**按模块**分五组，组内保留现有侧栏顺序；13 项不删不并、不改名。
+#: CR-20261212-CLIENT-NAV-RESTORE §3：13 项不删不并、不改 key，只调整分组与顺序。
 #:
-#: 记一次是**有意**的判断（owner 只给了五个组名，视图归属由开发按模块落表）：
-#:   接入 CONNECT  agent, access          这台机器怎么接上云端和我的账号
-#:   共享 SHARE    token_plan, models, tasks
-#:                                        我能拿什么去共享（探针/推理任务是共享侧的活）
-#:   收益 EARN     receipts, earnings, yield
-#:                                        共享换回来多少钱（让路=不接单时的收益策略）
-#:   账户 ACCOUNT  account                绑定与收款
-#:   诊断 DIAG     overview, bench, gpu, logs
-#:                                        机器现状与排障（总览/基准/显卡/日志）
-#: 两处归属曾按模块初判、已由 lead 2026-11-24 定稿：``yield`` → 收益、``tasks`` → 共享。
+#:   SHARE    共享  token_plan, models, access   共享什么、拿什么去共享（Token Plan 置顶）
+#:   RUN      运行  overview, bench, tasks        这台机器跑得怎么样
+#:   EARN     收益  receipts, earnings            共享换回来多少钱
+#:   CONNECT  接入  agent                         怎么接上云端和我的账号
+#:   SYSTEM   系统  yield, gpu, account, logs     让路、显卡、账户与日志
+#:
+#: 展平顺序（`flat_keys`）必须是：
+#:   token_plan, models, access, overview, bench, tasks,
+#:   receipts, earnings, agent, yield, gpu, account, logs
 IA_SECTIONS_SHARE: tuple[SectionSpec, ...] = (
-    SectionSpec("connect", "接入", "接入", ("agent", "access")),
-    SectionSpec("share", "共享", "共享", ("token_plan", "models", "tasks")),
-    SectionSpec("earn", "收益", "收益", ("receipts", "earnings", "yield")),
-    SectionSpec("account", "账户", "账户", ("account",)),
-    SectionSpec("diag", "诊断", "诊断", ("overview", "bench", "gpu", "logs")),
+    SectionSpec("share", "共享", "共享", ("token_plan", "models", "access")),
+    SectionSpec("run", "运行", "运行", ("overview", "bench", "tasks")),
+    SectionSpec("earn", "收益", "收益", ("receipts", "earnings")),
+    SectionSpec("connect", "接入", "接入", ("agent",)),
+    SectionSpec("system", "系统", "系统", ("yield", "gpu", "account", "logs")),
 )
 
 #: 0.3.4 现状（回滚路径）：4 组，与 ``views.NAV_SECTIONS`` 逐项一致
@@ -125,22 +125,22 @@ IA_SECTIONS_LEGACY: tuple[SectionSpec, ...] = (
 
 #: 页面注册表：13 项一个不少、一个不并（§1 约束）
 PAGES: dict[str, PageSpec] = {
-    "token_plan": PageSpec("token_plan", "提供 Token Plan", "提供套餐", "share",
+    "token_plan": PageSpec("token_plan", "共享 Token Plan", "提供套餐", "share",
                            subtitle="接入 / 模型清单 / 逐模型底价 / 探针"),
     "models": PageSpec("models", "模型与探针", "模型与探针", "share"),
-    "access": PageSpec("access", "本机设置", "本机设置", "connect",
+    "access": PageSpec("access", "本机设置", "本机设置", "share",
                        subtitle="价格模式 / 节点凭证 / 配置文件（绑定与收款在「账户与安全」）"),
-    "overview": PageSpec("overview", "总览", "总览", "diag"),
-    "bench": PageSpec("bench", "性能基准", "性能基准", "diag"),
-    "tasks": PageSpec("tasks", "任务队列", "任务队列", "share"),
+    "overview": PageSpec("overview", "总览", "总览", "run"),
+    "bench": PageSpec("bench", "性能基准", "性能基准", "run"),
+    "tasks": PageSpec("tasks", "任务队列", "任务队列", "run"),
     "receipts": PageSpec("receipts", "收据", "收据", "earn"),
     "earnings": PageSpec("earnings", "收益", "收益", "earn"),
     "agent": PageSpec("agent", "Agent 接入", "接入向导", "connect"),
-    "yield": PageSpec("yield", "暂停接单", "让路与节能", "earn"),
-    "gpu": PageSpec("gpu", "GPU 监控", "显卡监控", "diag", beta=True,
-                    subtitle="GPU 监控（BETA）· 共享算力为后续能力，当前仅本机监控"),
-    "account": PageSpec("account", "账户与安全", "账户与安全", "account"),
-    "logs": PageSpec("logs", "日志", "运行日志", "diag"),
+    "yield": PageSpec("yield", "暂停接单", "让路与节能", "system"),
+    "gpu": PageSpec("gpu", "GPU 共享", "显卡监控", "system", beta=True,
+                    subtitle="当前仅本机监控，共享能力后续开放"),
+    "account": PageSpec("account", "账户与安全", "账户与安全", "system"),
+    "logs": PageSpec("logs", "日志", "运行日志", "system"),
 }
 
 
@@ -221,17 +221,16 @@ def violations(sections: Sequence[SectionSpec] | None = None,
             problems.append(f"{key}: 眉标还有英文：{spec.kicker!r}")
 
     # 3) 产品主路径：token_plan **一屏可见**（前 5 项）、且在 access 之前。
-    #    D17（2026-11-24）改成分模块五组后，首组变成「接入」——旧断言「首组首项必须是
-    #    token_plan」已不适用；owner 的口径是「按模块分组、组内保留现有顺序」，
-    #    因此把「一屏可见」钉成不变量，而不是钉死某个组的名字。
+    #    owner 2026-12-12 恢复「Token Plan 置顶」：index_of(token_plan) 必须为 0；
+    #    「一屏可见」仍是下界不变量（防止再次被挤到 GPU 之后）。
     focus = index_of(FOCUS_KEY, table)
     if focus == -1:
         problems.append("共享 Token Plan 不在侧栏里")
+    elif focus != 0:
+        problems.append(f"共享 Token Plan 在侧栏第 {focus + 1} 项（owner 2026-12-12 要求置顶第 1 项）")
     elif focus >= MIN_GPU_INDEX:
         problems.append(f"token_plan 在侧栏第 {focus + 1} 项（要求前 {MIN_GPU_INDEX} 项内一屏可见）")
-    # 「token_plan 必须排在 access 之前」是 0.3.5 方案 A 的旧不变量；D17 让「接入」成为
-    # 首组后它必然不成立（access 在接入组、token_plan 在共享组），已按 owner 裁决作废。
-    # 3b) D17：五组、且顺序为 接入 / 共享 / 收益 / 账户 / 诊断
+    # 3b) NAV-RESTORE §3：五组、且顺序为 共享 / 运行 / 收益 / 接入 / 系统
     keys_order = tuple(section.key for section in table)
     if keys_order != SECTION_ORDER:
         problems.append("分组顺序是 " + " / ".join(keys_order)

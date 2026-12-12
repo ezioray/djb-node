@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: DJB Protocol API
-  version: 1.21.0
-  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.21.0 三价报价与缓存 token（覆盖 M01–M14、M16–M18）
+  version: 1.22.0
+  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.21.0 三价报价与缓存 token + 1.22.0 CR-20261212 后台十个只读端点（覆盖 M01–M14、M16–M18）
   description: "DJB 联脑的对外可观测契约。spec 是唯一真相源：客户端 SDK、云端路由与校验、\n契约测试、文档站都从本文件生成或对照，任何一方不得绕过 spec 自行定义。\n\n- 命名空间：`/v1/*` 为 OpenAI\
     \ 兼容网关面；`/api/v1/*` 为控制面（节点/用方/协议/后台）。\n- 可用性：`x-djb-availability` 标记「不是所有部署都提供」的面；`m03` = 仅 M03 网关装配\n  （`DJB_GATEWAY_M03=1`）时挂载，默认部署返回\
     \ 404，客户端应按「端点不存在」降级。\n- 版本：URL 中的 `v1` 是**协议 MAJOR**，冻结；新 MAJOR 走新前缀（`/v2`、`/api/v2`）\n  并与旧前缀并存一个弃用周期，不得在旧前缀内做破坏性变更。\n\
@@ -13292,6 +13292,393 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
 
 
+  /api/v1/admin/ops/search:
+    get:
+      tags:
+      - admin
+      operationId: searchAdminOps
+      summary: 后台聚合搜索（只读；跨账户/订单/节点/工单/配置的类型化命中）
+      description: '按 `q` 返回类型化命中 `{type, id, label, matched_on, link, summary}` 与各源计数、总数。
+
+        来源（各源窄查询、无跨模块 JOIN）：账户（M01 user_accounts）、节点（M02 v_supply_node_snapshot）、
+
+        工单（M14 ticket）、支付订单（M08 payment_orders）、配置（M10 config_versions）。
+
+        只读、不写账；命中仅含摘要与脱敏字段，不含正文、哈希或凭据。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: q
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 64
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 类型化命中与计数
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/pay/orders:
+    get:
+      tags:
+      - admin
+      operationId: listAdminPaymentOrders
+      summary: 后台支付订单只读列表（跨账户）
+      description: '后台跨账户订单视图（账户级 `/api/v1/pay/orders` 不提供全量）；只读，不推进状态、不写账。
+
+        `status` 缺省返回全部合法状态；金额为 USD 分整数（amount_minor）。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - created
+          - pending
+          - paid
+          - credited
+          - failed
+          - closed
+          - expired
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 订单分页（按创建时间倒序）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/audit/anchors:
+    get:
+      tags:
+      - admin
+      operationId: listAuditAnchors
+      summary: 审计锚点只读列表（YYYY-MM-DD 周期）
+      description: 'M16 审计链锚点（period → merkle_root / sealed_at / entry_count），只读；不含任何签名原文或凭据。
+
+        `period` 缺省返回全部（按 period 倒序分页）。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: period
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 锚点分页
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/treasury/payouts/{id}:
+    get:
+      tags:
+      - admin
+      operationId: getAdminTreasuryPayout
+      summary: 出款批次详情（含明细行；只读）
+      description: '批次头 + 明细行（金额为 USD 分整数）；只读，不推进状态、不签名、不广播。
+
+        不存在 → 404。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 批次详情（batch + items）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutBatchDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/treasury/recon/threeway:
+    get:
+      tags:
+      - admin
+      operationId: getReconThreeway
+      summary: 三方并排只读快照（链上 / 账本 / 渠道）
+      description: '链上钱包余额合计、账本 1101/1102 净值、PSP 成功流水（渠道侧）并排输出，带 `as_of`。
+
+        只读聚合：不产生 reconciliation_run、不写任何表。`cutoff_at` 缺省为当前时刻。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: cutoff_at
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 三方并排快照
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/supply/reviews:
+    get:
+      tags:
+      - admin
+      operationId: listSupplyReviews
+      summary: 准入审核队列只读（nodes 状态过滤）
+      description: '待审 / 已审节点列表（nodes.state）；只读，不推进审核状态。`state` 缺省为 `pending`。
+
+        不回传 key_hash / 硬件指纹（脱敏只给 key_prefix 与生命周期信息）。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - pending
+          - active
+          - frozen
+          - retired
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 节点审核队列分页
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/supply/bindings:
+    get:
+      tags:
+      - admin
+      operationId: listSupplyBindings
+      summary: 绑定码只读列表（code_hash 一律脱敏）
+      description: '节点绑定码列表；`code_hash` 不回传（恒为 `masked`），只给 id/状态/时间。
+
+        只读，不签发、不作废。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - issued
+          - consumed
+          - expired
+          - revoked
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 绑定码分页
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/ops/sandbox/runs:
+    get:
+      tags:
+      - admin
+      operationId: listOpsSandboxRuns
+      summary: 沙箱运行只读列表（当前不落库 → 诚实空）
+      description: '沙箱运行态当前不持久化（open_sandbox 为内存态），返回诚实空
+
+        `{"data": [], "defined": false, "note": ...}`，不伪造记录。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 诚实空列表（defined=false）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/config/announcements:
+    get:
+      tags:
+      - admin
+      operationId: listConfigAnnouncements
+      summary: 公告命名空间只读（announcements.*）
+      description: '读取 `announcements.*` 命名空间全部 active 版本（内容值，不含凭据字段）；无则诚实空 `{"data": []}`。
+
+        只读，不创建发布请求。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 公告列表（active 版本）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/admin/tickets/templates:
+    get:
+      tags:
+      - admin
+      operationId: listTicketTemplates
+      summary: 工单模板只读（当前无模板表 → 诚实空）
+      description: '工单模板数据源（ticket_templates）尚未建立，返回诚实空
+
+        `{"data": [], "defined": false, "note": ...}`，不伪造模板。
+
+        '
+      security:
+      - adminBearer: []
+      parameters:
+      - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: 诚实空列表（defined=false）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 components:
   securitySchemes:
     userBearer:
@@ -23679,6 +24066,16 @@ components:
             $ref: '#/components/schemas/PayoutBatch'
         page:
           $ref: '#/components/schemas/Page'
+    PayoutBatchDetail:
+      allOf:
+      - $ref: '#/components/schemas/PayoutBatch'
+      type: object
+      additionalProperties: true
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PayoutItem'
     PayoutApproveRequest:
       type: object
       additionalProperties: true

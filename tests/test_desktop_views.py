@@ -22,8 +22,8 @@ SECRET = "djb_sk_live_9f2c41aa77be"
 #: 侧栏顺序 = IA 顺序（4 组：运行 → 收益 → 接入 → 系统；见 views.NAV_SECTIONS）
 SPEC_ORDER = ["overview", "bench", "gpu", "models", "tasks", "receipts", "earnings",
               "token_plan", "agent", "access", "yield", "account", "logs"]
-SPEC_TITLES = ["总览", "性能基准", "GPU 监控", "模型与探针", "任务队列", "收据", "收益",
-               "提供 Token Plan", "Agent 接入", "本机设置", "暂停接单", "账户与安全",
+SPEC_TITLES = ["总览", "性能基准", "GPU 共享", "模型与探针", "任务队列", "收据", "收益",
+               "共享 Token Plan", "Agent 接入", "本机设置", "暂停接单", "账户与安全",
                "日志"]
 #: 分组口径（00-PLAN §1.1 已裁决）：组 key / 中文名 / 拉丁微标 / 成员顺序
 SPEC_SECTIONS = [
@@ -336,12 +336,12 @@ def _token_plan_snapshot(*, upstreams, bound=True, usage=None):
 
 
 def test_token_plan_nav_item_sits_before_access_in_earn_section():
-    """客户找不到入口 = 导航表里根本没有；这条钉住「标题、在接入配置之前、属收益组末位」。
+    """legacy 平铺表（``views.VIEW_KEYS``）：Token Plan 仍是第 8 项、在接入配置之前。
 
-    R2 分组后它从平铺第 9 项变为第 8 项（组内顺序变了，产品意图没变）：
-    先看到「共享了什么、还能共享多少」，再进「接入」组动手。
+    0.7.1 起生效侧栏走 ``ia``（Token Plan 置顶第 1 项，见
+    ``tests/test_client_nav_restore_20261212.py``）；这里只守 legacy 回滚表不漂移。
     """
-    assert ("token_plan", "提供 Token Plan") in vw.VIEWS
+    assert ("token_plan", "共享 Token Plan") in vw.VIEWS
     order = list(vw.VIEW_KEYS)
     assert order.index("token_plan") == 7                     # 第 8 项
     assert order.index("token_plan") < order.index("access")

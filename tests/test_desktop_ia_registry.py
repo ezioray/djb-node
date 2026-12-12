@@ -34,22 +34,21 @@ def test_thirteen_pages_are_mounted_exactly_once():
     assert len(set(keys)) == 13
 
 
-def test_token_plan_is_one_screen_away():
-    """D17（2026-11-24 owner）：按模块分组后「共享」是第 2 组，token_plan 仍在前 5 项内。"""
-    assert ia.index_of(ia.FOCUS_KEY) == 2
+def test_token_plan_is_pinned_to_the_top():
+    """owner 2026-12-12（NAV-RESTORE §3）：Token Plan 是全侧栏第 1 项，且仍在前 5 项内。"""
+    assert ia.index_of(ia.FOCUS_KEY) == 0
     assert ia.index_of(ia.FOCUS_KEY) < ia.MIN_GPU_INDEX
     share = ia.section_for("token_plan")
     assert (share.key, share.title) == ("share", "共享")
     assert share.keys[0] == ia.FOCUS_KEY
 
 
-def test_connect_group_leads_after_d17():
-    """D17：owner 定的组序是 接入 / 共享 / 收益 / 账户 / 诊断 —— 接入带头。
-
-    「token_plan 必须排在 access 之前」是 0.3.5 方案 A 的旧约束，D17 后不成立（已作废）。
-    """
-    assert ia.index_of("agent") == 0
-    assert ia.index_of("token_plan") > ia.index_of("access")
+def test_token_plan_leads_and_access_stays_in_share():
+    """NAV-RESTORE §3：共享组带头（token_plan → models → access）；agent 在接入组。"""
+    assert ia.index_of("token_plan") == 0
+    assert ia.index_of("token_plan") < ia.index_of("access")
+    assert ia.index_of("agent") == 8
+    assert ia.section_for("agent").key == "connect"
 
 
 def test_gpu_left_the_primary_path():
@@ -57,31 +56,30 @@ def test_gpu_left_the_primary_path():
     index = ia.index_of("gpu")
     assert ia.MIN_GPU_INDEX == 5
     assert index > ia.MIN_GPU_INDEX
-    assert index == len(ia.flat_keys()) - 2   # 诊断组倒数第二项（诊断 = 总览/基准/队列/GPU/日志）
-    assert ia.section_for("gpu").key == "diag"
+    assert index == 10                          # 系统组：yield(9) → gpu(10) → account/logs
+    assert ia.section_for("gpu").key == "system"
 
 
 def test_gpu_is_beta_with_a_subtitle():
     gpu = ia.page("gpu")
     assert gpu.beta is True
-    assert "BETA" in gpu.subtitle
-    assert gpu.title == "GPU 监控"
+    assert "本机监控" in gpu.subtitle
+    assert gpu.title == "GPU 共享"
 
 
 def test_five_groups_in_the_owner_order():
-    """D17（owner 2026-11-24）：五组、顺序 接入 / 共享 / 收益 / 账户 / 诊断，组内保留现有顺序。"""
+    """NAV-RESTORE（owner 2026-12-12）：五组、顺序 共享 / 运行 / 收益 / 接入 / 系统。"""
     assert [section.key for section in ia.IA_SECTIONS_SHARE] == [
-        "connect", "share", "earn", "account", "diag",
+        "share", "run", "earn", "connect", "system",
     ]
     # 2026-11-23 R2.1 ⑤：眉标中文化（英文残留 0 处），组名与微标同词
     assert [section.micro for section in ia.IA_SECTIONS_SHARE] == [
-        "接入", "共享", "收益", "账户", "诊断",
+        "共享", "运行", "收益", "接入", "系统",
     ]
-    # 13 项一个不少、组内顺序沿用现有侧栏顺序
+    # 13 项一个不少；展平顺序 = CR §3 的目标顺序
     assert ia.flat_keys() == (
-        "agent", "access", "token_plan", "models", "tasks",
-        "receipts", "earnings", "yield", "account",
-        "overview", "bench", "gpu", "logs",
+        "token_plan", "models", "access", "overview", "bench", "tasks",
+        "receipts", "earnings", "agent", "yield", "gpu", "account", "logs",
     )
 
 
@@ -95,13 +93,20 @@ def test_five_groups_in_the_owner_order():
           ia.SectionSpec("connect", "接入", "CONNECT", ("agent", "access")),
           ia.SectionSpec("system", "系统", "SYSTEM", ("yield", "account", "logs"))),
          "GPU 在侧栏第 1 项"),
-        # token_plan 掉到 access 之后
-        ((ia.SectionSpec("share", "共享", "SHARE", ("models", "access", "token_plan")),
-          ia.SectionSpec("run", "运行", "RUN", ("overview", "bench", "tasks")),
-          ia.SectionSpec("earn", "收益", "EARN", ("receipts", "earnings")),
-          ia.SectionSpec("connect", "接入", "CONNECT", ("agent",)),
-          ia.SectionSpec("system", "系统", "SYSTEM", ("yield", "gpu", "account", "logs"))),
+        # 组序退回 D17（接入带头）
+        ((ia.SectionSpec("connect", "接入", "接入", ("agent",)),
+          ia.SectionSpec("share", "共享", "共享", ("token_plan", "models", "access")),
+          ia.SectionSpec("run", "运行", "运行", ("overview", "bench", "tasks")),
+          ia.SectionSpec("earn", "收益", "收益", ("receipts", "earnings")),
+          ia.SectionSpec("system", "系统", "系统", ("yield", "gpu", "account", "logs"))),
          "分组顺序是"),
+        # token_plan 被挤到 access 之后（不再置顶）
+        ((ia.SectionSpec("share", "共享", "共享", ("models", "access", "token_plan")),
+          ia.SectionSpec("run", "运行", "运行", ("overview", "bench", "tasks")),
+          ia.SectionSpec("earn", "收益", "收益", ("receipts", "earnings")),
+          ia.SectionSpec("connect", "接入", "接入", ("agent",)),
+          ia.SectionSpec("system", "系统", "系统", ("yield", "gpu", "account", "logs"))),
+         "共享 Token Plan 在侧栏第"),
         # token_plan 被挤出前 5 项（一屏看不见）
         ((ia.SectionSpec("connect", "接入", "接入", ("agent", "access")),
           ia.SectionSpec("share", "共享", "共享", ("models",)),
@@ -109,7 +114,7 @@ def test_five_groups_in_the_owner_order():
           ia.SectionSpec("account", "账户", "账户", ("yield", "account")),
           ia.SectionSpec("diag", "诊断", "诊断",
                          ("overview", "bench", "tasks", "gpu", "logs", "token_plan"))),
-         "token_plan 在侧栏第"),
+         "共享 Token Plan 在侧栏第"),
         # 重复挂载
         ((ia.SectionSpec("share", "共享", "SHARE", ("token_plan", "models", "access")),
           ia.SectionSpec("run", "运行", "RUN", ("overview", "bench", "tasks", "tasks")),
@@ -165,8 +170,8 @@ def test_legacy_table_equals_the_0_3_4_navigation():
             current.key, current.title, current.micro, current.keys)
 
 
-def test_ui_appearance_is_untouched_this_slice():
-    """本轮只落数据结构：侧栏仍是 4 组、GPU 仍在第 3 项（接线前不许改外观）。"""
+def test_legacy_views_table_is_untouched():
+    """legacy 回滚表仍是 4 组、GPU 仍第 3 项（回滚路径不许改）。"""
     assert len(views.NAV_SECTIONS) == 4
     assert views.VIEW_KEYS.index("gpu") == 2
     assert views.VIEW_KEYS.index("token_plan") == 7

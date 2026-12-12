@@ -35,11 +35,10 @@ from djb_node.desktop.views import Action, Snapshot, build_view, build_views
 pytest.importorskip("tkinter")
 
 #: 审计口径的 ``Action(...)`` 调用点唯一 key（DEV-HO-20261201-01 附录 A.6 / raw/10）。
-#: 44 = 43 + ``token_plan.goto_access_reset``（清退态的「去接入配置重新注册」，2026-12-12
-#: 随日探针线进 views；它带 ``nav="access"``，点下去是**换页**而不是走 handler）。
-EXPECTED_ACTION_CALL_KEYS = 44
-#: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 50 个。
-EXPECTED_TOTAL_KEYS = 50
+#: 0.7.1 = 0.6.9 的 44 个 + 0.7.0 token plan 五步向导的 11 个（confirm/step/auto_report 等）。
+EXPECTED_ACTION_CALL_KEYS = 55
+#: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 61 个。
+EXPECTED_TOTAL_KEYS = 61
 
 #: 有 controller handler、但 views 里**没有动作入口**的键（审计 2026-12-13 P3）。
 #: 选择「登记 + 说明」而不是删除：前三条都是**旧入口键**，删掉会让既有自动化与回归用例
@@ -56,6 +55,12 @@ _HANDLERS_WITHOUT_ACTION_ENTRY = {
     "refresh":
         "顶栏「刷新」/F5 直接走 app.refresh()（异步 worker）；这条是等价的动作入口，"
         "供脚本与取证按 key 驱动，故保留",
+    "token_plan.confirm_open":
+        "v2 向导把「打开确认页」改成 controller 状态（token_plan_confirm），界面不再有独立按钮；"
+        "保留 handler 供旧脚本按 key 驱动",
+    "token_plan.step":
+        "v2 向导的步骤入口是 token_plan.step_1..step_5；这条是旧脚本的「按 key 传步骤」入口，"
+        "点界面走不到",
 }
 
 #: demo 快照 + onboarding_panel + update 变体都覆盖不到的键（账户绑定/恢复/引导入口）。
@@ -184,6 +189,29 @@ def _onboarding_actions() -> list[Action]:
     return actions
 
 
+def _token_plan_state_actions() -> list[Action]:
+    """token plan 只在特定状态出现的动作（0.7.0 五步向导）。
+
+    * ``confirm_open``：独立确认页 → ``token_plan.confirm_back`` / ``confirm_share``；
+    * ``auto_report.enabled``：持续共享开着 → ``token_plan.disable_auto_report``
+      （关着时是 ``enable_auto_report``，demo 快照已覆盖）。
+    """
+    actions: list[Action] = []
+    base = dict(app_mod.demo_snapshot().sections)
+    for confirm, auto in ((True, False), (False, True)):
+        sections = dict(base)
+        plan = dict(sections.get("token_plan") or {})
+        plan["ui_v2"] = True
+        plan["confirm_open"] = confirm
+        plan["step"] = 5                     # 第 5 步才有上报/持续共享动作
+        plan["step_explicit"] = True
+        plan["auto_report"] = {"enabled": auto,
+                               "text": "已开启持续共享" if auto else "未开启持续共享"}
+        sections["token_plan"] = plan
+        actions.extend(build_view("token_plan", Snapshot(sections=sections)).actions)
+    return actions
+
+
 def _update_actions() -> list[Action]:
     actions: list[Action] = []
     base = dict(app_mod.demo_snapshot().sections)
@@ -308,7 +336,8 @@ def test_every_action_key_is_clicked_and_never_silent(tmp_path):
     application, _controller, recorder = _make_app(tmp_path)
     try:
         catalog = _unique([*_all_demo_actions(), *_onboarding_actions(),
-                           *_update_actions(), *_EXTRA_ACTIONS])
+                           *_token_plan_state_actions(), *_update_actions(),
+                           *_EXTRA_ACTIONS])
         expected = set(_static_action_keys())
         assert set(catalog) == expected, (
             "click smoke 覆盖的键与 views.py 静态清单不一致；缺="

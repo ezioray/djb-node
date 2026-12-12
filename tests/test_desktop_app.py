@@ -352,7 +352,8 @@ def test_sidebar_renders_the_five_group_ia_baseline(tmp_path, monkeypatch):
         assert len(app._nav_section_headers) == 5
         assert list(app._nav_buttons) == list(app._ia_order)
         assert list(app._ia_order) == list(ia.flat_keys())
-        assert app._ia_order[0] == "agent"                      # D17：接入组带头
+        assert app._ia_order[0] == "token_plan"                 # NAV-RESTORE：Token Plan 置顶
+        assert list(app._ia_order).index("gpu") == 10
         for section in ia.IA_SECTIONS_SHARE:
             header = app._nav_section_headers[section.key]
             # D17 起成员装在每组自己的 body 帧里；body 与 header 同属 _nav_inner，
@@ -531,7 +532,7 @@ def test_content_width_follows_canvas_across_views_and_resizes(tmp_path):
 def test_page_kicker_label_shows_two_level_chinese_for_account(tmp_path, monkeypatch):
     """R2.1 ⑤：页头眉标两级中文，且**跟着当前 IA 表**走（回滚时是旧组名）。
 
-    ``account`` 在方案 A 里属「接入」组、在 0.3.4 旧表里属「系统」组——两套都要对，
+    ``account`` 在 NAV-RESTORE 表里属「系统」组、在 0.3.4 旧表里也属「系统」组——两套都要对，
     这样 ``DJB_UI_IA=legacy`` 的回滚才是真的（不是只换侧栏）。
     """
     monkeypatch.delenv("DJB_UI_IA", raising=False)
@@ -539,7 +540,7 @@ def test_page_kicker_label_shows_two_level_chinese_for_account(tmp_path, monkeyp
     try:
         app.show_view("account")
         root.update()
-        assert app._page_kicker.cget("text") == "账户 / 账户与安全"
+        assert app._page_kicker.cget("text") == "系统 / 账户与安全"
     finally:
         root.destroy()
     monkeypatch.setenv("DJB_UI_IA", "legacy")

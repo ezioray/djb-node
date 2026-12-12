@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""D17（owner 2026-11-24）：13 视图按模块分五组 + 组标题可折叠 + 折叠状态持久化。
+"""NAV-RESTORE（owner 2026-12-12 · CR-20261212-CLIENT-NAV-RESTORE）：13 视图五组
+（共享/运行/收益/接入/系统）+ 组标题可折叠 + 折叠状态持久化。
 
 三条硬要求，一条一个测试面：
 
-1. **分组渲染**：五组（接入/共享/收益/账户/诊断）、组序固定、13 项一个不少、组内保留原顺序；
+1. **分组渲染**：五组（共享/运行/收益/接入/系统）、组序固定、13 项一个不少、Token Plan 置顶；
 2. **折叠持久化**：默认全展开；折叠后写进客户端偏好（``nav_collapsed``），重开窗口仍是折叠；
 3. **13 个入口仍可达**：侧栏项都在（折叠只是不显示，不是删掉）、``show_view`` 都能到，
    去折叠组里的页会自动展开该组。
@@ -28,13 +29,13 @@ def _app(root, tmp_path):
     controller = DesktopController(FakeDataSource(dict(app_module._DEMO_SECTIONS), source="test"))
     return app_module.DesktopApp(controller, root=root, prefs_home=str(tmp_path))
 
-#: lead 2026-11-24 定稿：yield → 收益（不接单时的收益策略）、tasks → 共享（探针/推理任务）
+#: owner 2026-12-12（CR-20261212-CLIENT-NAV-RESTORE §3）：Token Plan 置顶；GPU 共享保留
 EXPECTED_GROUPS = (
-    ("connect", "接入", ("agent", "access")),
-    ("share", "共享", ("token_plan", "models", "tasks")),
-    ("earn", "收益", ("receipts", "earnings", "yield")),
-    ("account", "账户", ("account",)),
-    ("diag", "诊断", ("overview", "bench", "gpu", "logs")),
+    ("share", "共享", ("token_plan", "models", "access")),
+    ("run", "运行", ("overview", "bench", "tasks")),
+    ("earn", "收益", ("receipts", "earnings")),
+    ("connect", "接入", ("agent",)),
+    ("system", "系统", ("yield", "gpu", "account", "logs")),
 )
 
 
@@ -56,10 +57,10 @@ def test_group_titles_are_chinese_and_have_no_english():
 
 
 def test_plan_reports_collapsed_state_per_group():
-    plan = app_module.nav_plan(ia.resolve_ia(None), {"earn", "diag"})
+    plan = app_module.nav_plan(ia.resolve_ia(None), {"earn", "system"})
     folded = {section.key: folded for section, _items, folded in plan}
-    assert folded == {"connect": False, "share": False, "earn": True,
-                      "account": False, "diag": True}
+    assert folded == {"share": False, "run": False, "earn": True,
+                      "connect": False, "system": True}
 
 
 # ───────────────────────────────────────────────────── 2) 折叠 + 持久化（真窗口）
@@ -68,7 +69,7 @@ def test_sidebar_starts_fully_expanded(tmp_path):
     root = new_root()
     try:
         app = _app(root, tmp_path)
-        for key in ("connect", "share", "earn", "account", "diag"):
+        for key in ("share", "run", "earn", "connect", "system"):
             assert app._nav_section_bodies[key].winfo_ismapped(), key
     finally:
         root.destroy()
@@ -98,7 +99,7 @@ def test_collapsed_state_survives_a_restart(tmp_path):
     try:
         app = _app(root, tmp_path)
         root.update()
-        app._set_nav_collapsed("diag", True)
+        app._set_nav_collapsed("system", True)
         root.update()
     finally:
         root.destroy()
@@ -107,13 +108,13 @@ def test_collapsed_state_survives_a_restart(tmp_path):
     try:
         again = _app(second_root, tmp_path)
         second_root.update()
-        assert "diag" in again._collapsed_sections
-        assert not again._nav_section_bodies["diag"].winfo_ismapped()
-        assert again._nav_section_chevrons["diag"].cget("text") == "▸"
+        assert "system" in again._collapsed_sections
+        assert not again._nav_section_bodies["system"].winfo_ismapped()
+        assert again._nav_section_chevrons["system"].cget("text") == "▸"
         # 再点一次展开并落盘
-        again._toggle_nav_section("diag")
+        again._toggle_nav_section("system")
         second_root.update()
-        assert again._nav_section_bodies["diag"].winfo_ismapped()
+        assert again._nav_section_bodies["system"].winfo_ismapped()
         prefs = json.loads(theme.prefs_path(str(tmp_path)).read_text(encoding="utf-8"))
         assert prefs["nav_collapsed"] == []
     finally:
@@ -128,8 +129,8 @@ def test_unknown_saved_group_keys_are_ignored(tmp_path):
     try:
         app = _app(root, tmp_path)
         root.update()
-        assert app._collapsed_sections == {"earn"}
-        for key in ("connect", "share", "account", "diag"):
+        assert app._collapsed_sections == {"earn", "system"}
+        for key in ("share", "run", "connect"):
             assert app._nav_section_bodies[key].winfo_ismapped(), key
     finally:
         root.destroy()
@@ -142,7 +143,7 @@ def test_every_view_is_reachable_even_when_its_group_is_collapsed(tmp_path):
     try:
         app = _app(root, tmp_path)
         root.update()
-        for key in ("connect", "share", "earn", "account", "diag"):
+        for key in ("share", "run", "earn", "connect", "system"):
             app._set_nav_collapsed(key, True)
         root.update()
         for key in VIEW_KEYS:
