@@ -38,6 +38,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, runtime
 from ..errors import StoreNotInitializedError
 from ..platform import inproc_cli
 from ..platform.no_window import subprocess_window_kwargs
+from ..state import NEXT_STEP, TERMINAL_REASONS, reason_label
 from .access import ACCESS_FILE, AccessConfig, FileAccessStore, mask_secret
 
 __all__ = [
@@ -1394,15 +1395,29 @@ class LocalDataSource:
 
         真因优先取自举结果（``start_daemon`` 的 ``no-cli`` / ``timeout``）：``status``
         只知道「daemon 未运行」，不知道「同目录没有 djb-node.exe」。
+
+        审计 P1-3：``stop()`` 会把 reason 清成 None，于是 retired / account_frozen 这类
+        **云端终态**在停机后丢失，「重新注册这台机器」永远置灰（自锁）。这里在 stopped
+        态回退读 ``last_reason``——**只认终态**，其余原因仍按「停了就是停了」展示。
         """
         running = bool(info.get("daemon_running"))
         reason = str(info.get("reason_label") or info.get("reason") or "")
         next_step = str(info.get("next_step") or "")
+        code = str(info.get("reason") or "")
+        # 停机态的终态回退（只加展示，不改状态机语义）；运行中永远以当前 reason 为准
+        carried = (str(info.get("last_reason") or "")
+                   if not running and not code else "")
+        if carried in TERMINAL_REASONS:
+            code = carried
+            reason = (str(info.get("last_reason_label") or reason_label(carried))
+                      + "（上次停机时的结论：本机进程停了，云端结论没变）")
+            next_step = NEXT_STEP.get(carried) or next_step
         if not running:
             from ..bootstrap import daemon_reason_text
             boot_reason = str(self._boot.get("reason") or "")
             boot_log = str(self._boot.get("log") or "")
-            if boot_reason and boot_reason != "already-running":
+            # 终态比较具体（清退/冻结），不许被一句「启动超时」盖掉
+            if boot_reason and boot_reason != "already-running" and not carried:
                 text = daemon_reason_text(boot_reason, boot_log)
                 if text:
                     reason = text
@@ -1413,7 +1428,7 @@ class LocalDataSource:
                 "state": str(info.get("state") or "unknown"),
                 # reason 是**给人看**的标签（「已清退」），reason_code 是判据（"retired"）；
                 # 界面要按原因分支时必须用 code，拿标签比对会永远不命中（真机踩过）。
-                "reason": reason, "reason_code": str(info.get("reason") or ""),
+                "reason": reason, "reason_code": code,
                 "next_step": next_step}
 
     def _node_id_diag(self, config: AccessConfig, info: Mapping[str, Any],
@@ -1450,7 +1465,11 @@ class LocalDataSource:
         levels.append({"level": "本机凭据（注册下发）", "ok": bool(cred_node),
                        "reason": cred_reason,
                        "next_step": "" if cred_node else
-                       ("先让节点进程跑起来并完成注册：点「启动节点」或用 djb start；"
+                       # 审计 P1-4：旧文案让客户点「启动节点」，可界面里**没有**这颗按钮
+                       # （全仓 grep 只有文案）。改成两条都真能走的路：重开客户端会自动
+                       # 拉起节点（bootstrap.start_daemon），装 CLI 的可在终端 djb start。
+                       ("先让节点进程跑起来并完成注册：退出并重新打开客户端会自动启动节点；"
+                        "或在终端 djb start；"
                         "仍失败看日志 logs/djb.log 里的注册报错")})
         store_node = ""
         store_reason = ""
