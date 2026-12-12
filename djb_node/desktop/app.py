@@ -340,6 +340,9 @@ class DesktopApp:
         #: CL-P1-03（0.6.3）：本页动作按钮（action key → Button）。click smoke 与窗口级
         #: 测试据此逐键点击，不再只验「Action.reason 非空」这种数据层契约。
         self._action_buttons: dict[str, Any] = {}
+        #: 审计 P2-4：置灰理由的标签（action key → Label）。选中行变化时按钮要就地
+        #: 变可用/置灰，理由那句必须跟着一起改，否则屏幕上留着上一版的自相矛盾文案。
+        self._action_reason_labels: dict[str, Any] = {}
         self._fields: dict[str, Any] = {}
         #: 密码框的「显示 / 隐藏」按钮（key → Button）：窗口级测试要点它验证真能切换
         self._reveal_buttons: dict[str, Any] = {}
@@ -793,11 +796,19 @@ class DesktopApp:
         self._ident_name.pack(side="left")
         # R2.1 #3b/#4：侧栏只放短标签，完整节点 ID 走「复制」——不再把 n_… 长串铺在首屏。
         self._ident_full = ""
+        # 审计 P2-1（2026-12-13）：旧实现是裸 Label + ``<Button-1>``，键盘（Tab）与读屏
+        # 都到不了这颗「复制」。现在：可 Tab 聚焦（聚焦时描边可见）+ Return/space 触发 +
+        # 挂可读名称（读屏/导出/证据都能读到「复制完整节点 ID」）。
         self._ident_copy = tk.Label(name_row, text="复制", font=fonts.sans(kit.px("micro")),
                                     foreground=dual.color("mint_text"), background=ground,
-                                    cursor="hand2")
+                                    cursor="hand2", takefocus=1, highlightthickness=1,
+                                    highlightbackground=ground,
+                                    highlightcolor=dual.color("mint_text"))
         self._ident_copy.pack(side="right")
         self._ident_copy.bind("<Button-1>", lambda _event: self._copy_node_id())
+        self._ident_copy.bind("<Return>", lambda _event: self._copy_node_id())
+        self._ident_copy.bind("<space>", lambda _event: self._copy_node_id())
+        self._a11y_name(self._ident_copy, "复制完整节点 ID")
         line = tk.Frame(ident, background=ground)
         line.pack(fill="x")
         self._ident_dot = tk.Canvas(line, width=10, height=10, background=ground, bd=0,
@@ -2699,6 +2710,7 @@ class DesktopApp:
         self._reveal_buttons.clear()         # 按钮随旧控件销毁，不能留悬空引用
         self._entries.clear()
         self._action_buttons.clear()         # CL-P1-03：动作按钮引用不能跨渲染残留
+        self._action_reason_labels.clear()   # P2-4：理由标签随旧控件一起销毁，别留悬空引用
         #: 渲染时输入框里的初始文本（判「改过但没保存」用；自动刷新要给编辑让路）
         self._entry_initial = {}
         self._filter_widgets = []
@@ -3580,13 +3592,80 @@ class DesktopApp:
         button.pack(side="left", padx=(0, 8))
         if not action.enabled and action.reason:
             # 2026-11-24：置灰原因以前是「自然宽度」，900px 窗里被硬裁成半句
-            # （'节点进程未运行：先启动节点（「重新注册」只在节点被云端清' 412 px / 166 px）。
+            # （旧文案'节点进程未运行：先启动节点（「重新注册」只在节点被云端清'
+            # ——该文案已按审计 P1-4 改写，这里只留宽度事故的现场值：412 px / 166 px）。
             # 走与表单提示同一套「按实际列宽换行」机制，不再切尾巴。
-            self._wrap_to_column(tk.Label(
-                parent, text=action.reason, font=self._fonts.sans(kit.px("micro")),
-                foreground=dual.color("muted_text"), background=base,
-                anchor="w", justify="left",
-                wraplength=self._wrap_hint())).pack(side="left", padx=(0, 10))
+            label = self._make_action_reason(parent, action.reason, ground=base)
+            label.pack(side="left", padx=(0, 10))
+            # 审计 P2-4：登记下来，选中行变化时就地改它（不重画整页）
+            self._action_reason_labels[action.key] = label
+
+    def _make_action_reason(self, parent: Any, text: str, *, ground: str | None = None) -> Any:
+        """动作旁边那句置灰理由（与 :meth:`_render_action` 同一套字体/换行/前景）。"""
+        return self._wrap_to_column(self._tk.Label(
+            parent, text=str(text), font=self._fonts.sans(self._kit.px("micro")),
+            foreground=dual.color("muted_text"), background=(ground or dual.color("bg")),
+            anchor="w", justify="left", wraplength=self._wrap_hint()))
+
+    def _sync_action_states(self, view: Any = None) -> None:
+        """选中行变化后就地刷新按钮可用态（审计 P2-4）。
+
+        ``yield.apply_mode`` / ``receipts.verify`` 的启用条件里有「表格里选中了一行」。
+        选中态一变投影层的结论就变了；整页重画会让键盘连续选行时焦点/滚动抖动，所以这里
+        **只改按钮与它右边那句置灰理由**（布局、滚动、焦点一概不动）。
+        """
+        if not getattr(self, "_action_buttons", None):
+            return
+        try:
+            target = view if view is not None else self._controller.current()
+        except Exception:                            # pragma: no cover - 控制器异常
+            return
+        for action in getattr(target, "actions", ()) or ():
+            button = self._action_buttons.get(action.key)
+            if button is None:
+                continue
+            try:
+                button.set_enabled(
+                    bool(action.enabled),
+                    reason=(action.reason or "当前条件下不可用（条件满足后会自动可点）"))
+            except Exception:                        # pragma: no cover - 控件已销毁
+                continue
+            self._sync_action_reason(button, action)
+
+    def _sync_action_reason(self, button: Any, action: Any) -> None:
+        """跟着按钮一起改右边那句理由：可用 → 收起；置灰 → 写成当前原因。"""
+        label = self._action_reason_labels.get(action.key)
+        if action.enabled or not action.reason:
+            if label is not None:
+                try:
+                    label.pack_forget()
+                except Exception:                    # pragma: no cover - 控件已销毁
+                    pass
+            return
+        parent = getattr(button, "master", None)
+        if label is None:
+            if parent is None:                       # pragma: no cover - 控件已销毁
+                return
+            label = self._make_action_reason(parent, action.reason,
+                                             ground=self._parent_ground(parent))
+            self._action_reason_labels[action.key] = label
+        else:
+            try:
+                label.configure(text=str(action.reason))
+            except Exception:                        # pragma: no cover - 控件已销毁
+                return
+        try:
+            # ``after=``：紧跟在这颗按钮右边（否则重排后理由会跑到整行末尾）
+            label.pack(side="left", padx=(0, 10), after=button)
+        except Exception:                            # pragma: no cover - 控件已销毁
+            pass
+
+    def _parent_ground(self, parent: Any) -> str:
+        """父容器的底色（新造的理由标签要跟按钮同一块底色，否则出现色块）。"""
+        try:
+            return str(parent.cget("background")) or dual.color("bg")
+        except Exception:                            # pragma: no cover - 非常规容器
+            return dual.color("bg")
 
     def _render_table(self, table: Table, parent: Any = None,
                       max_rows: int = 12, primary: bool = True) -> None:
@@ -3794,7 +3873,14 @@ class DesktopApp:
         for child in detail.winfo_children():
             child.destroy()
         if not selection:
+            # 审计 P2-4：选中被清空 = 「选中才可点」的动作要回到置灰（否则按钮还亮着，
+            # 点下去才发现没选行）。清 controller 里的选中并就地刷一次可用态。
+            try:
+                self._controller.select_row(self._controller.view, "")
+            except Exception:
+                pass
             detail.pack_forget()
+            self._sync_action_states()
             return
         # 详情抽屉永远用**完整**单元格（窄窗表格里可能是紧凑文案）
         full = getattr(self, "_row_cells", {}) or {}
@@ -3803,6 +3889,7 @@ class DesktopApp:
             self._controller.select_row(self._controller.view, values[0] if values else "")
         except Exception:
             pass
+        self._sync_action_states()                       # P2-4：选中一档/一张 → 按钮立刻可点
         detail.pack(fill="x", pady=(8, 2), padx=0)
         surface = dual.color("surface3")
         fonts = self._fonts
@@ -4394,7 +4481,14 @@ class DesktopApp:
             # 表单错误回来了，但这个 effect 自己不重画（例如收款提交）：补一次，
             # 否则「红字在数据里、屏幕上没有」——那还是 0.3.7 的「点了没反应」。
             self._render(self._controller.current())
-        if key in ("account.bind", "account.bind_device") and bool(result.ok):
+        # R2.1 ①（审计 P1-1 修正，2026-12-13）：只有**真的登录成功**才回原页。
+        # ``account.bind`` 是同步完成的（一次性码换密钥，ok=True 就是绑上了）；
+        # ``account.bind_device`` 只是**派发**（异步轮询，effect="refresh"），它回 ok=True
+        # 时浏览器里还没点确认。旧实现把两者并列，于是刚派发就 toast「已重新登录」并清掉
+        # ``_return_view``——横幅还在、其实没登录，客户会以为已经登录成功。
+        # 设备码那条路的完成态回调是 ``_apply_device``（唯一出口），那里已经调了
+        # ``_resume_after_login``；派发时**不许**提前收工。
+        if key == "account.bind" and bool(result.ok):
             self._resume_after_login(True)
         self._update_status()
         self._forget_keys = set()

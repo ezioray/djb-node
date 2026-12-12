@@ -43,7 +43,7 @@ from .outbox import ReceiptFactory, validate_receipt
 from .policy import summary as policy_summary
 from .relay import RelayError, RelayManager, capacity_targets
 from .secure import CredentialStore
-from .state import StateMachine, Snapshot, reason_label
+from .state import NEXT_STEP, TERMINAL_REASONS, StateMachine, Snapshot, reason_label
 from .store import ProfileRecord, Store, UpstreamRecord
 from . import bids as bids_mod
 from . import plan_router
@@ -949,6 +949,13 @@ def _offline_status(paths: Paths, store: Store) -> dict[str, Any]:
     local_models = [entry for item in manager.list()
                     for entry in manager.probe_details(item.id)]
     unreachable = _control_unreachable_reason(paths)
+    # 审计 P1-3：``stop()`` 会把 ``reason`` 清成 None（"停了"不是暂停原因），于是
+    # retired / account_frozen 这类**云端不可逆终态**在进程退出后只剩「daemon 未运行」，
+    # 界面上的「重新注册这台机器」永远置灰（自锁）。
+    # 这里只**加**三个字段（既有键的值一个都不动）：客户端在 stopped 态按它们回退展示。
+    carried = (snapshot.last_reason
+               if snapshot.state == "stopped"
+               and snapshot.last_reason in TERMINAL_REASONS else None)
     return {
         # pid 文件里有可验证的 daemon ⇒ 进程确实在跑，只是这个终端连不上控制口。
         # 「在跑」和「本终端能控制」分开说，避免运维误判节点掉线。
@@ -998,10 +1005,19 @@ def _offline_status(paths: Paths, store: Store) -> dict[str, Any]:
         "reason": snapshot.reason if snapshot.state != "stopped" else None,
         "reason_label": (reason_label(snapshot.reason)
                          if snapshot.state != "stopped" else "daemon 未运行"),
+        # P1-3：上一次停机时的结论（只有终态才非空；只增不改，旧读方忽略）
+        "last_reason": carried,
+        "last_reason_label": reason_label(carried) if carried else "",
+        # F50 既有口径：stopped 时给启动指引。唯一的**取值**变化在终态停机这一格：
+        # 旧值「djb start 启动 daemon」对已清退的节点是死循环（再起一次还是清退），
+        # 换成该终态真正需要的下一步；其余所有情况 next_step 的值一个没动。
+        "last_next_step": (NEXT_STEP.get(carried) or "") if carried else "",
         "next_step": (unreachable if unreachable
-                      else (snapshot.next_step
-                            if snapshot.state != "stopped" and snapshot.next_step
-                            else "djb start 启动 daemon")),
+                      else ((NEXT_STEP.get(carried) or "djb start 启动 daemon")
+                            if carried
+                            else (snapshot.next_step
+                                  if snapshot.state != "stopped" and snapshot.next_step
+                                  else "djb start 启动 daemon"))),
         "since": snapshot.since,
         "version": facts.CLIENT_VERSION,
         "protocol_version": facts.PROTOCOL_VERSION,
@@ -1045,6 +1061,11 @@ def _minutes(seconds: Any) -> str:
         return "?"
     if value < 90:
         return str(max(1, value)) + " 秒"
+    # CHG-20261121-PROBE-DAILY：窗口从 15 min 变成 25 h，再有 `//60` 就会打出
+    # 「约 1500 分钟后掉容量」——数字对，但没人能一口读出量级。整小时向下取整：
+    # 「25 小时」比「1500 分钟」少说 0 s、多一分可读性（DOWN 原则不变）。
+    if value >= 3600:
+        return str(int(value // 3600)) + " 小时"
     return str(int(value // 60)) + " 分钟"
 
 
@@ -1061,6 +1082,11 @@ def _duration_exact(seconds: Any) -> str:
         return "?"
     if value < 90:
         return str(max(1, int(round(value)))) + " 秒"
+    # CHG-20261121-PROBE-DAILY：周期从 450 s 变成一天，再按分钟渲染就是「每 1440 分钟」
+    # —— 数值正确但读不出量级（运维要心算 1440/60）。整小时的就直接说小时。
+    hours = value / 3600.0
+    if value >= 3600 and abs(hours - round(hours)) < 0.01:
+        return str(int(round(hours))) + " 小时"
     minutes = value / 60.0
     if abs(minutes - round(minutes)) < 0.05:
         return str(int(round(minutes))) + " 分钟"
@@ -1132,8 +1158,9 @@ def _capacity_lines(value: dict[str, Any]) -> list[str]:
             lines.append("周期复探：关（client.probe.periodic.enabled）→ 探针一过期就掉容量，"
                          "只能手动 djb upstream probe")
         elif isinstance(probe.get("interval_s"), int):
-            # D-R3-02：周期是**承诺值**，必须精确（450 s → 7.5 分钟）；上限一并印出来，
-            # 让「显示值 ≤ 上限」肉眼可核（round() 曾把 450 s 说成「每 8 分钟」越过 cap）。
+            # D-R3-02：周期是**承诺值**，必须精确（修前例：450 s → 7.5 分钟，不是 8 分钟）；
+            # 上限一并印出来，让「显示值 ≤ 上限」肉眼可核。CHG-20261121-PROBE-DAILY 起
+            # 量级是一天（「每 24 小时」），这条不变式的形状没变。
             interval = int(probe.get("interval_s"))
             cap = probe.get("cap_s")
             parts = ["周期复探：每 " + _duration_exact(interval) + "（" + str(interval) + " 秒）"]

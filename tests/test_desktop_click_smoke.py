@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CL-P1-03（0.6.3）：43 个唯一 Action key 的**点击 smoke**。
+"""CL-P1-03（0.6.3）：44 个唯一 Action key 的**点击 smoke**。
 
 旧门禁只验「按钮高度 / 文案 / Action.reason 非空」，所以 CL-P1-01（标题文字死区）
 和 CL-P1-02（置灰静默）都能全绿通过。这条测试做三件事：
 
-1. 从 ``views.py`` 静态收集全部 ``Action`` key（当前 43 个），断言每个都有 controller
-   handler——防止「按钮画出来但没接线」；
+1. 从 ``views.py`` 静态收集全部 ``Action`` key（当前 44 个，含 ``copy_action`` 共 50 个），
+   断言每个都有 controller handler——防止「按钮画出来但没接线」；反向也要成立：controller
+   里的 ``_act_*`` handler 必须有入口，没入口的少数必须在 ``_DEAD_HANDLER_KEYS`` 登记；
 2. 对 demo 快照渲染出的每个动作，用**真实按钮的 press/release 事件**点击（不先发
    ``<Enter>``，顺带钉住 CL-P1-04），断言客户能看到至少一种反馈：状态条 / 打开链接或
    目录 / 收款 worker / 字段红字 / 视图切换 / 动作消息；
@@ -34,9 +35,28 @@ from djb_node.desktop.views import Action, Snapshot, build_view, build_views
 pytest.importorskip("tkinter")
 
 #: 审计口径的 ``Action(...)`` 调用点唯一 key（DEV-HO-20261201-01 附录 A.6 / raw/10）。
-EXPECTED_ACTION_CALL_KEYS = 43
-#: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 49 个。
-EXPECTED_TOTAL_KEYS = 49
+#: 44 = 43 + ``token_plan.goto_access_reset``（清退态的「去接入配置重新注册」，2026-12-12
+#: 随日探针线进 views；它带 ``nav="access"``，点下去是**换页**而不是走 handler）。
+EXPECTED_ACTION_CALL_KEYS = 44
+#: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 50 个。
+EXPECTED_TOTAL_KEYS = 50
+
+#: 有 controller handler、但 views 里**没有动作入口**的键（审计 2026-12-13 P3）。
+#: 选择「登记 + 说明」而不是删除：前三条都是**旧入口键**，删掉会让既有自动化与回归用例
+#: （``tests/test_desktop_payout.py`` 8 处按 ``access.submit_payout`` 驱动、
+#: ``tests/test_desktop_views.py`` 按 ``token_plan.open_access`` 断言 goto 语义）
+#: 变成 KeyError —— 动作键在客户端是「只加不改」的内部面。
+_HANDLERS_WITHOUT_ACTION_ENTRY = {
+    "access.submit_payout":
+        "收款提交旧键；实现仍被 account.submit_payout 复用，旧测试/脚本按它驱动",
+    "account.enable_2fa":
+        "F48 起界面只留「去控制台开启 2FA」；这条是说明式兜底，正常路径点不到",
+    "token_plan.open_access":
+        "旧二合一入口（已拆成 add_upstream + bind_node）；保留 stub 让旧调用拿到可读 goto 结论",
+    "refresh":
+        "顶栏「刷新」/F5 直接走 app.refresh()（异步 worker）；这条是等价的动作入口，"
+        "供脚本与取证按 key 驱动，故保留",
+}
 
 #: demo 快照 + onboarding_panel + update 变体都覆盖不到的键（账户绑定/恢复/引导入口）。
 #: 这类动作的可见性依赖运行时状态（绑定失败、引导开关），仍必须被点击 smoke 覆盖。
@@ -49,6 +69,8 @@ _EXTRA_ACTIONS = (
     Action("account.rerun_onboarding", "重新运行首次引导"),
     Action("account.copy_short_code", "复制绑定短码"),
     Action("account.copy_verify_url", "复制验证链接"),
+    # 清退态才出现的入口（demo 快照不是清退态）：nav="access"，点下去换页
+    Action("token_plan.goto_access_reset", "去接入配置重新注册（清退恢复）", nav="access"),
 )
 
 
@@ -97,8 +119,55 @@ def _action_call_keys() -> list[str]:
 
 
 def _static_action_keys() -> list[str]:
-    """实际可点动作：``Action(...)`` + ``copy_action(...)``（46）。"""
+    """实际可点动作：``Action(...)`` + ``copy_action(...)``（50）。"""
     return _literal_keys("Action", "copy_action")
+
+
+def _nav_action_keys() -> set[str]:
+    """带 ``nav=`` 的动作键：渲染层直接 ``show_view``，**不需要** controller handler。
+
+    审计 P3 里 ``token_plan.goto_access_reset`` 就是这一类——它点了确实换页，
+    只是不经过动作层（``djb_node/desktop/app.py::_render_action`` 的 nav 分支）。
+    """
+    tree = ast.parse(Path("djb_node/desktop/views.py").read_text(encoding="utf-8"))
+    keys: set[str] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("Action", "copy_action")):
+            continue
+        nav = next((kw.value for kw in node.keywords if kw.arg == "nav"), None)
+        if nav is None:
+            continue
+        try:
+            target = ast.literal_eval(nav)
+        except Exception:                            # noqa: BLE001 - 非字面量 nav
+            continue
+        if not target:
+            continue
+        try:
+            key = str(ast.literal_eval(node.args[0]))
+        except Exception:                            # noqa: BLE001 - 空 key（纯跳转卡片）
+            continue
+        if key:
+            keys.add(key)
+    return keys
+
+
+def _entry_keys() -> set[str]:
+    """动作层的**全部入口键**：不止 ``Action(...)``。
+
+    另外三类入口在视图里是"控件 + 键字符串"，按字面量收集：
+      * ``Table(activate="…")``（双击一行 = 一次动作）
+      * ``Toggle(action="…")`` / ``Filter(action="…")``（开关键 / 下拉筛选）
+      * ``app.py`` 里 ``_on_action("…")``（横幅「重新登录」、Esc 跳过引导…）
+    """
+    views_src = Path("djb_node/desktop/views.py").read_text(encoding="utf-8")
+    app_src = Path("djb_node/desktop/app.py").read_text(encoding="utf-8")
+    keys = set(_static_action_keys())
+    keys |= set(re.findall(r'\baction="([A-Za-z0-9_.]+)"', views_src))
+    keys |= set(re.findall(r'\bactivate="([A-Za-z0-9_.]+)"', views_src))
+    keys |= set(re.findall(r'_on_action\(\s*"([A-Za-z0-9_.]+)"', app_src))
+    return keys
 
 
 def _all_demo_actions() -> list[Action]:
@@ -160,6 +229,16 @@ def _make_app(tmp_path: Any) -> tuple[app_mod.DesktopApp, DesktopController, _Re
     application._apply_probe = lambda *_a, **_k: recorder.effects.append("probe")  # noqa: SLF001
     application._apply_connectivity = lambda *_a, **_k: recorder.effects.append("conn")  # noqa: SLF001
 
+    # nav 动作（``token_plan.goto_access_reset``）点下去是**换页**、不进 controller：
+    # 不记录换页就会被判成「点了没反应」（页面确实变了，只是变的地方不在状态条上）。
+    original_show_view = application.show_view
+
+    def show_view(key: str) -> None:                   # noqa: ANN001 - 与产品签名一致
+        recorder.effects.append("view:" + str(key))
+        original_show_view(key)
+
+    application.show_view = show_view                  # type: ignore[method-assign]
+
     original_action = controller.action
 
     def action(key: str, *, confirm=None):             # noqa: ANN001 - 与产品签名一致
@@ -195,9 +274,34 @@ def test_static_action_keys_have_handlers():
         "实际动作 key 数量变了（" + str(len(keys)) + "）：请同步 click smoke 覆盖")
     source = Path("djb_node/desktop/controller.py").read_text(encoding="utf-8")
     handlers = set(re.findall(r"def (_act_[A-Za-z0-9_]+)\(", source))
+    nav_only = _nav_action_keys()          # nav 动作走 show_view，不需要 handler
     missing = [key for key in keys
-               if "_act_" + key.replace(".", "_") not in handlers]
+               if key not in nav_only
+               and "_act_" + key.replace(".", "_") not in handlers]
     assert missing == [], "这些动作没有 controller handler：" + repr(missing)
+
+
+def test_every_handler_has_an_entry_or_is_registered_dead():
+    """反向断言（审计 2026-12-13 P3）：handler 不许「没人能点到」还说不出为什么。
+
+    正向（views → handler）由 ``test_static_action_keys_have_handlers`` 守住；这里守反向：
+    controller 里每个 ``_act_*`` 都必须有 views 入口，**或**在 ``_DEAD_HANDLER_KEYS``
+    登记（旧入口键，保留是为了不破既有自动化）。两条都做不到 = 真死代码，这里红。
+    """
+    source = Path("djb_node/desktop/controller.py").read_text(encoding="utf-8")
+    handlers = sorted(set(re.findall(r"def (_act_[A-Za-z0-9_]+)\(", source)))
+    entry_keys = _entry_keys()
+    reachable = {"_act_" + key.replace(".", "_") for key in entry_keys}
+    registered = {"_act_" + key.replace(".", "_")
+                  for key in _HANDLERS_WITHOUT_ACTION_ENTRY}
+    unregistered = [name for name in handlers
+                    if name not in reachable and name not in registered]
+    assert unregistered == [], (
+        "这些 handler 既没有入口、也没登记进 _HANDLERS_WITHOUT_ACTION_ENTRY（死代码）："
+        + repr(unregistered))
+    # 登记表不许腐烂：键一旦有了入口，就必须从登记表里删掉（否则登记表变成垃圾桶）
+    stale = [key for key in _HANDLERS_WITHOUT_ACTION_ENTRY if key in entry_keys]
+    assert stale == [], "这些键已经有入口了，请从登记表删除：" + repr(stale)
 
 
 def test_every_action_key_is_clicked_and_never_silent(tmp_path):

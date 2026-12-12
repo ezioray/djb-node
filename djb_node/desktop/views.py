@@ -1414,8 +1414,10 @@ def _models(snapshot: Snapshot) -> View:
     models = _section(snapshot, "models")
     probe = models.get("probe") if isinstance(models.get("probe"), Mapping) else {}
     probe_rows = probe.get("rows") if isinstance(probe.get("rows"), list) else []
-    fresh_window = int(probe.get("fresh_window_s") or 900)
-    quote_window = int(probe.get("quote_window_s") or 600)
+    # 兜底值必须来自 facts：写死 900/600 的话，旧快照（没有这两个键）会渲染出
+    # 「公告还剩 3 分钟」这种与新窗口（25 h）不符的话（CHG-20261121-PROBE-DAILY）。
+    fresh_window = int(probe.get("fresh_window_s") or facts.PROBE_FRESH_S)
+    quote_window = int(probe.get("quote_window_s") or facts.PROBE_FRESH_AFTER_S)
 
     # ── 探针表（D 的主战场：纯投影 probe_details()，不重算门控）
     rows: list[Row] = []
@@ -1573,6 +1575,17 @@ def _receipts(snapshot: Snapshot) -> View:
     receipts = _section(snapshot, "receipts")
     rows = _receipt_rows(receipts.get("rows"))
     raw_rows = [row for row in (receipts.get("rows") or []) if isinstance(row, Mapping)]
+    # 审计 P2-4（2026-12-13）：``enabled`` 必须等于"真能做"，做不了就置灰 + 说原因。
+    # 「校验选中收据」没有选中行时点下去只能是空操作，所以把选中态也纳入启用条件
+    # （选中态由 controller 注入本 section 的 ``selected``，与 Token Plan 的
+    # ``selected_model`` 同一套口径）。
+    selected = str(receipts.get("selected") or "")
+    if not raw_rows:
+        verify_reason = "没有可校验的收据"
+    elif not selected:
+        verify_reason = "先在下面的列表里选中一条收据，再点这里"
+    else:
+        verify_reason = ""
     verified = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "match")
     mismatch = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "mismatch")
     no_local = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "no_local")
@@ -1600,8 +1613,8 @@ def _receipts(snapshot: Snapshot) -> View:
                     note=_note, empty=_empty,
                     narrow_hide=("时间", "Tokens"),
                     narrow_headers=(("本机校验", "校验"),), title="收据明细"),
-        actions=(Action("receipts.verify", "校验选中收据", enabled=bool(rows),
-                        reason="没有可校验的收据"),),
+        actions=(Action("receipts.verify", "校验选中收据",
+                        enabled=not verify_reason, reason=verify_reason),),
         unavailable=_missing(snapshot, ("receipts",)),
         notes=("状态列是云端受理结果（accepted/rejected/expired）；「本机校验」列才是本机比对结论。",
                "哈希与 seq 可以原样复制给对方核对；颜色只用来弱化，不承载信息。"),
@@ -1647,8 +1660,10 @@ def _earnings(snapshot: Snapshot) -> View:
                     narrow_hide=("币种", "时间"),
                     note=str(earnings.get("note") or ""),
                     empty=(UNAVAILABLE if not available else "暂无计费明细"), title="计费明细"),
+        # 审计 P2-4：``reason`` 只属于**置灰**态；可点却带一句"没有记录"= 自相矛盾
         actions=(Action("earnings.export", "导出明细", enabled=bool(rows),
-                        reason=("暂不可用" if not available else "没有可导出的记录")),),
+                        reason="" if rows else
+                        ("暂不可用" if not available else "没有可导出的记录")),),
         unavailable=_missing(snapshot, ("earnings",)),
         notes=tuple(filter(None, (
             "金额原样展示，不预测、不承诺收益；额度只能抵扣推理。",
@@ -2484,10 +2499,14 @@ def _access(snapshot: Snapshot) -> View:
                         group="维护", enabled=retired,
                         # 2026-11-19 验收 P3：旧文案把「只有被清退才需要」与「当前原因：
                         # daemon 未运行」糊成一句，daemon 没跑时读起来自相矛盾。
-                        # 拆成两条独立原因：节点没跑就只说「先启动节点」。
+                        # 拆成两条独立原因：节点没跑就只说"怎么把节点弄起来"。
+                        # 审计 P1-4（2026-12-13）：旧文案写「点「启动节点」」，可界面里
+                        # **没有**这颗按钮（全仓 grep 只有文案，无 Action/Button）——
+                        # 换成两条真能走的路：重开客户端会自动拉起节点；装 CLI 的可
+                        # 在终端 djb start。
                         reason="" if retired
-                        else ("节点进程未运行：先启动节点（「重新注册」只在节点被云端清退后"
-                              "才需要）"
+                        else ("节点进程未运行：退出并重新打开客户端会自动启动节点；"
+                              "或在终端 djb start（「重新注册」只在节点被云端清退后才需要）"
                               if not daemon.get("running")
                               else "只有节点被云端清退后才需要（当前原因："
                                    + str(daemon.get("reason") or "—") + "）")),
@@ -2582,6 +2601,7 @@ def _yield_state_tone(state: str) -> str:
 
 def _yield(snapshot: Snapshot) -> View:
     data = _section(snapshot, "yield")
+    available = snapshot.ok("yield")
     state = str(data.get("state") or "unknown")
     paused = state == "paused"
     reason_raw = str(data.get("reason") or "")
@@ -2611,6 +2631,17 @@ def _yield(snapshot: Snapshot) -> View:
     rows = tuple(Row((label, key, (MARK_DONE + " 当前") if key == active_key else MARK_IDLE),
                      key=key)
                  for key, label, _value in YIELD_TIERS)
+    # 审计 P2-4（2026-12-13）：``rows`` 来自常量表（永远非空），旧写法 ``enabled=bool(rows)``
+    # 等于**永远可点**：真正的前提是「读得到本机配置」+「表格里选中了一档」，缺哪个都只能是
+    # 空操作。现在按这两个前提置灰，并把原因写进 reason（选中态由 controller 注入）。
+    labels = tuple(label for _key, label, _value in YIELD_TIERS)
+    selected = str(data.get("selected") or "")
+    if not available:
+        apply_reason = "暂不可用（读不到当前的档位设置）：先点「刷新」重试"
+    elif selected not in labels:
+        apply_reason = "先在表格里选中一档（" + " / ".join(labels) + "），再点这里"
+    else:
+        apply_reason = ""
     if active_key:
         now_text = next(label for key, label, _v in YIELD_TIERS if key == active_key)
         now_meta, now_tone = ("本机配置 · 已回读" if verified else "本机配置"), "mint"
@@ -2628,8 +2659,8 @@ def _yield(snapshot: Snapshot) -> View:
                Card("档位", now_text, now_meta, now_tone)),
         table=Table(("档位", "键", "当前"), rows, empty="档位暂不可用",
                     activate="yield.apply_mode", title="档位"),
-        actions=(Action("yield.apply_mode", "切到选中的档位", enabled=bool(rows),
-                        reason="当前没有可切换的档位", primary=True),
+        actions=(Action("yield.apply_mode", "切到选中的档位", enabled=not apply_reason,
+                        reason=apply_reason, primary=True),
                  Action("yield.pause", "暂停接单", enabled=can_pause,
                         reason=pause_reason),
                  Action("yield.resume", "恢复接单", enabled=can_resume,
@@ -3072,7 +3103,7 @@ class OnboardingPanel:
 
 
 def onboarding_panel(step: int, *, total: int = 3, bound: bool | None = None,
-                     upstream_count: int = 0) -> OnboardingPanel:
+                     upstream_count: int = 0, device_on: bool = False) -> OnboardingPanel:
     """按步骤给面板（跳过按钮在**每一步**都有：这是 owner 的硬要求）。"""
     step = max(1, min(total + 1, int(step)))
     from .. import onboarding as onboarding_mod
@@ -3090,7 +3121,14 @@ def onboarding_panel(step: int, *, total: int = 3, bound: bool | None = None,
                      Action("onboarding.rerun", "重新运行引导")))
     actions = [Action("onboarding.next", "开始" if step == 1 else "下一步", primary=True)]
     if step == 2:
-        actions.append(Action("account.bind", "在浏览器确认绑定"))
+        # 审计 P1-2（2026-12-13）：旧实现固定挂 ``account.bind``（弹「粘贴绑定码」输入框）
+        # 却写「在浏览器确认绑定」——不打开浏览器，取消后首跑客户手里没有任何码 = 卡死。
+        # 与账户页同一口径（见本文件 account 视图）：设备码开关开着 → ``account.bind_device``
+        # （浏览器确认）；关着 → 只剩手输码这一条路，就照实写「手输绑定码」。
+        if device_on:
+            actions.append(Action("account.bind_device", "在浏览器确认绑定"))
+        else:
+            actions.append(Action("account.bind", "手输绑定码"))
     if step == 3:
         actions.append(Action("token_plan.add_upstream", "去填接入"))
     actions.append(Action("onboarding.skip", "跳过这一步"))
@@ -3197,8 +3235,9 @@ def _logs(snapshot: Snapshot) -> View:
         filters=(Filter("log_level", "级别", options=options, value=level,
                         action="logs.filter",
                         hint="只改本页显示；日志文件不动。"),) if levels else (),
+        # 审计 P2-4：同上——可点就不该再挂着"没有日志行"的理由
         actions=(copy_action("logs.copy", "当前筛选", enabled=bool(rows),
-                             reason="没有日志行"),
+                             reason="" if rows else "没有日志行"),
                  Action("logs.open_dir", "打开日志目录")),
         unavailable=_missing(snapshot, ("logs",)),
         # 旧页脚许诺「级别筛选：all / debug / …」却**没有**任何筛选控件（走查原话：
