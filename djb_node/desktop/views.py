@@ -2037,6 +2037,9 @@ def _token_plan(snapshot: Snapshot) -> View:
             if isinstance(item, Mapping) and item.get("model"):
                 suggested_rows[str(item["model"])] = item
     suggested_for_selected = _suggested_price_values(suggested_rows.get(selected_model))
+    _vectors = bids.get("vectors") if isinstance(bids.get("vectors"), Mapping) else {}
+    selected_vector = (_vectors.get(selected_model)
+                       if isinstance(_vectors.get(selected_model), Mapping) else {})
     cloud_text = (("来源 " + str(cloud.get("source"))
                    + ("（回退自 " + str(cloud.get("fallback_from")) + "）"
                       if cloud.get("fallback_from") else ""))
@@ -2129,8 +2132,10 @@ def _token_plan(snapshot: Snapshot) -> View:
         Field("密钥", str(plan.get("secret_seen") or "未保存"), key="upstream_secret",
               editable=True, secret=True, prefill=False,
               hint="只存本机（0600）；云端只知道「已登记」"),
-        Field("最低申报价", str(plan.get("selected_price") or ""), key="min_price",
-              editable=True, prefill=False,
+        # RM-078：三价是主路径；旧版单价格只留作兼容入口，默认折叠进「高级」。
+        # 以前它和三价并排，客户不知道「最低申报价」和「输出价」哪个才算数。
+        Field("兼容价（旧版单价格）", str(plan.get("selected_price") or ""), key="min_price",
+              editable=True, prefill=False, advanced=True,
               # F28（2026-11-24 真机）：原来一句话塞了「云端跳过 / 成交规则 / 平台服务费 /
               # 客户实付 / 服务端快照」五个概念，客户读不完。现在只留「填什么 + 怎么成交 + 抽成」。
               hint=((("当前选中 " + str(plan.get("selected_model")) + " 已存 "
@@ -2140,23 +2145,26 @@ def _token_plan(snapshot: Snapshot) -> View:
                             else ("还没有模型：先填请求地址与密钥，点读取模型清单；"
                                   if not bid_rows
                                   else "先在上面的表格里选一行；")))
-                    + "USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
+                    + "只给旧版单价格用；填了三价就不用填它。USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
                     + format(facts.service_fee_percent(), "g") + "%（客户实付 ×"
                     + format(1 + facts.SERVICE_FEE_BPS / 10000.0, "g") + "）")),
-        Field("输入·未命中", "", key="price_in_cache_miss", editable=True,
+        Field("输入·未命中", str(selected_vector.get("price_in_cache_miss") or ""),
+              key="price_in_cache_miss", editable=True,
               prefill=False,
               placeholder=suggested_for_selected.get("price_in_cache_miss", ""),
               hint="USD/百万 token，最多 6 位小数；0 = 免费输入"),
-        Field("输入·缓存命中", "", key="price_in_cache_hit", editable=True,
+        Field("输入·缓存命中", str(selected_vector.get("price_in_cache_hit") or ""),
+              key="price_in_cache_hit", editable=True,
               prefill=False,
               placeholder=suggested_for_selected.get("price_in_cache_hit", ""),
               hint="必须 ≤ 未命中价；常见为未命中的 5%–25%"),
-        Field("输出", "", key="price_out", editable=True,
+        Field("输出", str(selected_vector.get("price_out") or ""), key="price_out",
+              editable=True,
               prefill=False,
               placeholder=suggested_for_selected.get("price_out", ""),
               hint="USD/百万 token，必须 > 0；通常为输入价的 3–5 倍"),
-        Field("云端覆盖", cloud_text, key="bid_cloud",
-              hint="云端 > 本机 > 未设价"),
+        Field("云端建议价来源", cloud_text, key="bid_cloud",
+              hint="只做参考；保存以本页填写的三价为准（不自动提交灰色建议价）"),
         # R2.1 ③：联通测试的**结果区**（进行中 / 成功 / 失败 + 下一步）。
         # 以前点完只有状态栏一闪，客户回头看页面什么都看不到（真机「点了没反应」）。
         Field("联通性", conn_text, key="connectivity_state", tone=conn_tone,
@@ -2210,10 +2218,10 @@ def _token_plan(snapshot: Snapshot) -> View:
         Action("token_plan.enable_relay", "本机代理（高级）", group="第 2 步 · 接入模型服务"),
         # F4：「点了没反应」是缺陷。这两颗不再置灰（置灰的按钮点了不播报），
         # 前提不满足时由动作回一句人话（「先在上面的表格里选一行模型」…）。
-        Action("token_plan.open_price_drawer", "设置这一行价格",
+        Action("token_plan.open_price_drawer", "编辑三价（弹窗）",
                group="第 4 步 · 设置价格"),
-        Action("token_plan.save_price", "保存这一行价格", group="第 4 步 · 设置价格"),
-        Action("token_plan.apply_suggested_price", "采用建议价",
+        Action("token_plan.save_price", "保存本页三价", group="第 4 步 · 设置价格"),
+        Action("token_plan.apply_suggested_price", "填入建议价",
                enabled=bool(suggested_for_selected),
                reason=("" if suggested_for_selected else
                        ("先选一行有云端建议价的模型" if not selected_model
@@ -2387,7 +2395,7 @@ def _token_plan(snapshot: Snapshot) -> View:
                   else (("下一步：点「读取模型清单并保存接入」把模型落到本机")
                         if not rows else
                         ("下一步：在表里选一行模型 → 填三价（未命中/命中/输出）"
-                         " → 点「保存这一行三价」"))),
+                         " → 点「保存本页三价」；也可以点「编辑三价（弹窗）」逐行改"))),
         cards=(
             Card("共享状态", state_text, bound_text + " · 节点 " + mask_node_id(node_id),
                  "amber" if bound is False else state_tone),
@@ -2823,6 +2831,11 @@ def _account_bound(profile: Mapping[str, Any], security: Mapping[str, Any],
 
     ``binding.state`` 是网页端/云端口径（bound / active / unbound…）；本机没登录时
     两者都缺，按「未绑定」处理，这样「绑定网页端」入口才会出现在新用户眼前。
+
+    2026-12-14（RM-078）：本机有 ``node_id`` **不等于**已绑定。节点注册成功但网页端还没
+    绑定账号时，``binding`` 可能整段缺失（旧云端/查询失败）；0.5.8 的假绑定就是把它读成
+    「已绑定」。现在这种情况返回 ``None``（未确认），由账户页显示「未确认 + 去绑定」，
+    绝不再从 ``node_id`` 推断 ``True``。
     """
     server = _binding_bound(binding) if isinstance(binding, Mapping) else None
     if server is not None:
@@ -2831,7 +2844,7 @@ def _account_bound(profile: Mapping[str, Any], security: Mapping[str, Any],
     if isinstance(value, bool):
         return value
     if profile.get("node_id") or security.get("node_id"):
-        return True
+        return None
     return False if (profile or security) else None
 
 
@@ -2886,6 +2899,13 @@ def _account(snapshot: Snapshot) -> View:
                          "还没绑到网页端账号 → 下方「" + GROUP_BIND + "」里点「绑定网页端」"))
         second = Card("节点绑定", _flag(bound, "已绑定", "未绑定"),
                       binding_meta, "mint" if bound is True else "amber")
+    elif node_id:
+        # 2026-12-14（RM-078）：有节点 ID 但服务端没给绑定态 → 不能显示「已绑定」。
+        # 这不是「未绑定」：可能是云端查询失败，也可能是网页端还没绑；如实说「未确认」。
+        second = Card("节点绑定", "未确认",
+                      "服务端没有返回绑定状态：点下方「" + GROUP_BIND + "」里的"
+                      "「绑定网页端」核对；未确认前不要当作绑定成功",
+                      "amber")
     else:
         second = Card("双因素验证", _flag(twofa, "已开启", "未开启", "暂不可用"),
                       "登录保护的第二步", "mint" if twofa is True else "amber")

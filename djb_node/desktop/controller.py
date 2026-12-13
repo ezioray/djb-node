@@ -1457,6 +1457,21 @@ class DesktopController:
         three = any((miss, hit, out))
         if not model:
             return ActionResult("先在上面的表格里选一行模型", ok=False)
+        # RM-078（P0）：第 4 步的输入框在没选行/没预填时可能全空。旧逻辑会把「全空」
+        # 当成「移除这一行价格」——客户只是想看看，点一下保存就把已有报价删了。
+        # 现在：全空且这一行本来有价 → 明确拒绝，并告诉他删除不是保存的副作用。
+        if not three and not price:
+            try:
+                existing = (self._bids().vector_prices() or {}).get(model) or {}
+            except Exception:                          # 账本读不到就按「没有旧价」处理
+                existing = {}
+            if existing:
+                return ActionResult(
+                    "三价都是空：本次没有保存，也没有删除「" + model
+                    + "」已有的价格。要改价请填未命中/命中/输出；"
+                    "本次没有改动任何价格。",
+                    ok=False)
+            return ActionResult("三价都是空：没有可保存的价格（这一行仍未设价）", ok=False)
         # 2026-11-20 owner：**设价时必须提醒 15% 分成**。
         # 这里把三件事一次说清：最低价的含义（低于不成交）、高于时按最优价成交、
         # 平台费加在客户侧（你按报价结算）。费率来自 facts（服务端策略快照口径）。

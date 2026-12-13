@@ -84,6 +84,22 @@ def test_bound_state_says_done_only_when_server_says_bound():
     assert "3 / 3" in overview or "接入完成" in overview
 
 
+def test_registered_node_without_server_binding_is_not_fake_bound():
+    """RM-078：节点 ID 存在 ≠ 已绑定；服务端没返回绑定态时必须显示「未确认」。"""
+    from djb_node.desktop.datasource import FakeDataSource
+
+    snapshot = FakeDataSource({
+        "account": {"profile": {"node_id": "n-42", "state": "active"},
+                    "security": {"node_id": "n-42", "storage": "本机密钥文件"}},
+        "access": {},                                  # 旧云端/查询失败：整段 binding 缺失
+    }, source="test").snapshot()
+    text = vw.build_view("account", snapshot).plain_text()
+    assert "已绑定" not in text, "没有服务端绑定证据，不许显示已绑定"
+    assert "未确认" in text
+    assert "服务端没有返回绑定状态" in text
+    assert vw.binding_state(snapshot)[0] is None
+
+
 # ── #33 节点存在 / 未绑定 / 在线 三个状态不许互相打脸 ──────────────────────────
 def test_unbound_node_is_not_reported_as_missing():
     snapshot = _snapshot(binding_state="unbound",

@@ -249,6 +249,14 @@ def test_wizard_step_shows_only_that_step_and_keeps_navigation():
     assert "token_plan.step_5" in actions and "token_plan.step_all" in actions
     assert [key for key, action in actions.items() if action.primary] == [
         "token_plan.save_price"]
+    # RM-078：旧版单价格退到「高级」，主路径只留三价；按钮文案不再两个「保存」。
+    min_price = next(field for field in view.fields if field.key == "min_price")
+    assert min_price.advanced is True
+    full_actions = {action.key: action for action in
+                    vw.build_view("token_plan", _plan_snapshot()).actions}
+    assert full_actions["token_plan.open_price_drawer"].label == "编辑三价（弹窗）"
+    assert full_actions["token_plan.save_price"].label == "保存本页三价"
+    assert full_actions["token_plan.apply_suggested_price"].label == "填入建议价"
     # ui_v2=off 必须还是完整页面：旧截图/旧测试不因向导抖动
     plain_snapshot = _plan_snapshot()
     plain_plan = dict(plain_snapshot.sections["token_plan"])
@@ -774,6 +782,27 @@ def test_clicking_save_with_only_gray_placeholders_is_a_noop_and_keeps_old_price
         assert toasts and "不会自动保存" in toasts[-1][0]
     finally:
         root.destroy()
+
+
+def test_clicking_save_with_all_price_fields_blank_does_not_delete_existing_price(tmp_path):
+    """RM-078 P0：三价全空时点保存，不能把已有报价删掉（客户只是切到第 4 步看一眼）。"""
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    book = bids_mod.BidBook(source._store)
+    book.set_prices("gpt-4o-mini", "2.00", "0.20", "8.00")
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    for key in ("min_price", "price_in_cache_miss", "price_in_cache_hit", "price_out"):
+        controller.drafts.pop(key, None)
+
+    result = controller.action("token_plan.save_price", confirm=lambda _message: True)
+
+    assert result.ok is False
+    assert "没有删除" in result.message
+    loaded = bids_mod.BidBook(source._store).load_vectors()["gpt-4o-mini"]
+    assert loaded["price_in_cache_miss"] == "2"
+    assert loaded["price_in_cache_hit"] == "0.2"
+    assert loaded["price_out"] == "8"
 
 
 def test_typing_the_exact_suggested_numbers_saves_them_and_is_not_treated_as_placeholder(tmp_path):
