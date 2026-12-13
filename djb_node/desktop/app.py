@@ -4383,8 +4383,10 @@ class DesktopApp:
 
     def _clear_placeholder(self, key: str, entry: Any, variable: Any) -> None:
         text = self._placeholders.get(str(key), "")
+        was_active = str(key) in self._placeholder_active
         self._placeholder_active.discard(str(key))
-        if text and str(variable.get()) == text:
+        # 只有“这次聚焦前仍是占位态”才清空；用户手打过同值后二次聚焦不能抹掉。
+        if was_active and text and str(variable.get()) == text:
             variable.set("")
             try:
                 entry.configure(foreground=dual.color("ink"))

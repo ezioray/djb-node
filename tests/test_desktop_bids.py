@@ -801,6 +801,11 @@ def test_typing_the_exact_suggested_numbers_saves_them_and_is_not_treated_as_pla
             entry = application._entry_for(key)
             entry.event_generate("<FocusIn>")         # 真实聚焦：占位清空，交回用户
             application._vars[key].set(value)         # 手打与建议相同的数字
+        # 二次聚焦不能把用户手打的同值当成占位抹掉（R2 B8）
+        miss_entry = application._entry_for("price_in_cache_miss")
+        miss_entry.event_generate("<FocusOut>")
+        miss_entry.event_generate("<FocusIn>")
+        assert application._vars["price_in_cache_miss"].get() == "1.5"
         application._on_action("token_plan.save_price")
         saved = source._store.kv[bids_mod.BIDS_KV_KEY]["bids"]["gpt-4o-mini"]
         assert (saved["price_in_cache_miss"], saved["price_in_cache_hit"],
