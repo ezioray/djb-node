@@ -359,6 +359,9 @@ class DesktopApp:
         self._form_keep: dict[str, dict[str, str]] = {}
         #: 灰色占位文本（RM-076）：key -> 文本；_on_action 收集草稿时必须跳过它。
         self._placeholders: dict[str, str] = {}
+        #: 当前仍处于“占位态”的字段（用户聚焦/输入即移除）。不能用文本相等判断：
+        #: 用户完全可能手打与建议价相同的数字，那必须当成真实输入保存。
+        self._placeholder_active: set[str] = set()
         #: 本轮动作要求「已经落盘、重画时别再带回」的字段（F5，密钥即用即清）
         self._forget_keys: set[str] = set()
         #: 下一次性渲染不许走「内容没变就跳过」（动作刚落地的结论必须上屏）
@@ -2695,7 +2698,7 @@ class DesktopApp:
         skip = getattr(self, "_forget_keys", set()) or set()
         values: dict[str, str] = {}
         for key, entry in entries.items():
-            if key in skip:
+            if key in skip or key in self._placeholder_active:
                 continue
             try:
                 values[str(key)] = str(entry.get())
@@ -4281,6 +4284,9 @@ class DesktopApp:
             # F2：**本页**刚刚填过的值优先（客户点按钮/等刷新都不该把它抹掉）；
             # 只认本页暂存，不读配置、不跨页串值。
             kept = (self._form_keep.get(self._render_view_key) or {})
+            if field.key in self._placeholder_active:
+                kept = dict(kept)
+                kept.pop(field.key, None)
             initial = kept[field.key] if field.key in kept else ("" if empty else field.value)
             variable = tk.StringVar(value=initial)
             # RC14 I：协议用**只读下拉**（枚举值不可能非法；也免得客户手打错协议名）。
@@ -4294,6 +4300,9 @@ class DesktopApp:
             if field.secret:
                 entry.configure(show="•")
             placeholder = str(getattr(field, "placeholder", "") or "")
+            if not placeholder:
+                self._placeholders.pop(field.key, None)
+                self._placeholder_active.discard(field.key)
             if placeholder and not initial:
                 self._show_placeholder(field.key, entry, variable, placeholder)
                 entry.bind("<FocusIn>",
@@ -4365,6 +4374,7 @@ class DesktopApp:
     def _show_placeholder(self, key: str, entry: Any, variable: Any, text: str) -> None:
         """显示灰色占位（不写草稿；聚焦/输入时由绑定清掉）。"""
         self._placeholders[str(key)] = str(text)
+        self._placeholder_active.add(str(key))
         variable.set(str(text))
         try:
             entry.configure(foreground=dual.color("muted_text"))
@@ -4373,6 +4383,7 @@ class DesktopApp:
 
     def _clear_placeholder(self, key: str, entry: Any, variable: Any) -> None:
         text = self._placeholders.get(str(key), "")
+        self._placeholder_active.discard(str(key))
         if text and str(variable.get()) == text:
             variable.set("")
             try:
@@ -4383,6 +4394,7 @@ class DesktopApp:
     def _restore_placeholder(self, key: str, entry: Any, variable: Any) -> None:
         text = self._placeholders.get(str(key), "")
         if text and not str(variable.get()).strip():
+            self._placeholder_active.add(str(key))
             variable.set(text)
             try:
                 entry.configure(foreground=dual.color("muted_text"))
@@ -4437,11 +4449,22 @@ class DesktopApp:
         for name, variable in list(self._vars.items()):
             try:
                 value = variable.get()
-                if self._placeholders.get(name) == value:
+                if name in self._placeholder_active:
                     value = ""                          # 灰色建议价不是用户输入，绝不提交
                 self._controller.set_draft(name, value)
             except Exception:                            # 变量随旧视图销毁：跳过，不让动作静默不执行
                 continue
+        if key == "token_plan.save_price":
+            values: dict[str, str] = {}
+            for name in ("price_in_cache_miss", "price_in_cache_hit", "price_out"):
+                variable = self._vars.get(name)
+                values[name] = ("" if variable is None or name in self._placeholder_active
+                                else str(variable.get()))
+            if not any(values.values()) and any(name in self._placeholder_active
+                                                for name in values):
+                self._toast("灰色建议价只会显示，不会自动保存：请点「采用建议价」，"
+                            "或手动填入三价后再保存。", ok=False)
+                return
         result = self._controller.action(key, confirm=self._confirm)
         # CR-20261119 F5：动作说「这些字段已经落盘了」→ 本轮重画就不再带回（密钥框回空）
         payload = getattr(result, "payload", None)
@@ -4472,6 +4495,7 @@ class DesktopApp:
                 if variable is None:
                     continue
                 self._placeholders.pop(key, None)
+                self._placeholder_active.discard(key)
                 variable.set(str(payload.get(key) or ""))
                 if entry is not None:
                     try:

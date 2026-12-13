@@ -731,3 +731,106 @@ def test_placeholder_is_gray_and_never_submitted_as_a_price(tmp_path):
         assert saved["price_out"] == "6"
     finally:
         root.destroy()
+
+
+def _price_snapshot_with_suggestion() -> ds.Snapshot:
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["selected_model"] = "gpt-4o-mini"
+    plan["bids"] = dict(plan["bids"])
+    plan["bids"]["cloud"] = {"state": "ok", "models": [{
+        "model": "gpt-4o-mini", "input_minor_per_million": 150,
+        "output_minor_per_million": 600}]}
+    snapshot.sections["token_plan"] = plan
+    return snapshot
+
+
+def test_clicking_save_with_only_gray_placeholders_is_a_noop_and_keeps_old_price(tmp_path):
+    """P0：没点“采用建议价”直接保存，不能把既有底价删掉。"""
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
+    import tkinter as tk
+    from djb_node.desktop.app import DesktopApp
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    book = bids_mod.BidBook(source._store)
+    book.set_prices("gpt-4o-mini", "2.00", "0.20", "8.00")
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller._snapshot = _price_snapshot_with_suggestion()
+
+    root = tk.Tk()
+    try:
+        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
+        toasts: list[tuple[str, bool]] = []
+        application._toast = lambda message, ok=True: toasts.append((str(message), bool(ok)))
+        application._confirm = lambda _message: True
+        application.show_view("token_plan")
+        application._on_action("token_plan.save_price")
+        loaded = bids_mod.BidBook(source._store).load_vectors()["gpt-4o-mini"]
+        assert loaded["price_in_cache_miss"] == "2"       # 旧价还在，没被删
+        assert toasts and "不会自动保存" in toasts[-1][0]
+    finally:
+        root.destroy()
+
+
+def test_typing_the_exact_suggested_numbers_saves_them_and_is_not_treated_as_placeholder(tmp_path):
+    """P0：用户手打与灰色建议完全相同的数字，必须按真实输入保存。"""
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
+    import tkinter as tk
+    from djb_node.desktop.app import DesktopApp
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller._snapshot = _price_snapshot_with_suggestion()
+
+    root = tk.Tk()
+    try:
+        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
+        application._confirm = lambda _message: True
+        application.show_view("token_plan")
+        for key, value in (("price_in_cache_miss", "1.5"),
+                           ("price_in_cache_hit", "0.15"),
+                           ("price_out", "6")):
+            entry = application._entry_for(key)
+            entry.event_generate("<FocusIn>")         # 真实聚焦：占位清空，交回用户
+            application._vars[key].set(value)         # 手打与建议相同的数字
+        application._on_action("token_plan.save_price")
+        saved = source._store.kv[bids_mod.BIDS_KV_KEY]["bids"]["gpt-4o-mini"]
+        assert (saved["price_in_cache_miss"], saved["price_in_cache_hit"],
+                saved["price_out"]) == ("1.5", "0.15", "6")
+    finally:
+        root.destroy()
+
+
+def test_placeholder_is_not_carried_to_a_model_without_suggestion(tmp_path):
+    """B2：切到无建议的模型，上一个模型的灰色建议不能以黑字留在输入框。"""
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
+    import tkinter as tk
+    from djb_node.desktop.app import DesktopApp
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller._snapshot = _price_snapshot_with_suggestion()
+    root = tk.Tk()
+    try:
+        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
+        application.show_view("token_plan")
+        assert application._entry_for("price_in_cache_miss").get() == "1.5"
+        # 切到另一行（没有云端建议）并重画：旧占位不应进 _form_keep
+        controller.selected["token_plan"] = "internal-x"
+        application.show_view("token_plan")
+        assert application._entry_for("price_in_cache_miss").get() == ""
+        assert "price_in_cache_miss" not in (application._form_keep.get("token_plan") or {})
+    finally:
+        root.destroy()
