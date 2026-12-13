@@ -3890,10 +3890,15 @@ class DesktopApp:
         # 详情抽屉永远用**完整**单元格（窄窗表格里可能是紧凑文案）
         full = getattr(self, "_row_cells", {}) or {}
         values = full.get(str(selection[0])) or tree.item(selection[0], "values")
+        previous = str(self._controller.selected.get(self._controller.view) or "")
         try:
             self._controller.select_row(self._controller.view, values[0] if values else "")
         except Exception:
             pass
+        # RM-077 B2：切行时把本页三价输入框同步到新行；否则预填值会停在上一行，
+        # 点「保存本页三价」就把 A 行的价写进 B 行（P0 价格错配）。
+        if str(self._controller.selected.get(self._controller.view) or "") != previous:
+            self._sync_price_inputs_to_selection()
         self._sync_action_states()                       # P2-4：选中一档/一张 → 按钮立刻可点
         detail.pack(fill="x", pady=(8, 2), padx=0)
         surface = dual.color("surface3")
@@ -3915,6 +3920,42 @@ class DesktopApp:
                                     foreground=dual.color("amber_text"), background=surface,
                                     anchor="w", justify="left",
                                     wraplength=self._wrap_hint())).pack(anchor="w", padx=10, pady=(4, 6))
+
+    def _sync_price_inputs_to_selection(self) -> None:
+        """把 token_plan 三价输入框同步到当前选中行（切行时调用，不重画整页）。"""
+        if getattr(self, "_render_view_key", "") != "token_plan":
+            return
+        model = str(self._controller.selected.get("token_plan") or "").strip()
+        try:
+            vectors = self._controller._bids().vector_prices() or {}
+        except Exception:                              # 账本不可读：不动输入框，保存仍有 guard
+            return
+        vector = vectors.get(model) if isinstance(vectors.get(model), Mapping) else {}
+        try:
+            fields = {field.key: field for field in self._controller.current().fields}
+        except Exception:
+            fields = {}
+        kept = dict(self._form_keep.get("token_plan") or {})
+        for key in ("price_in_cache_miss", "price_in_cache_hit", "price_out"):
+            kept.pop(key, None)
+            variable = self._vars.get(key)
+            if variable is None:
+                continue
+            value = str(vector.get(key) or "")
+            self._placeholders.pop(key, None)
+            self._placeholder_active.discard(key)
+            variable.set(value)
+            entry = self._entries.get(key)
+            if entry is not None:
+                try:
+                    entry.configure(foreground=dual.color("ink"))
+                except Exception:                      # noqa: BLE001 - 控件已销毁
+                    pass
+            field = fields.get(key)
+            placeholder = str(getattr(field, "placeholder", "") or "") if field else ""
+            if placeholder and not value and entry is not None:
+                self._show_placeholder(key, entry, variable, placeholder)
+        self._form_keep["token_plan"] = kept
 
     # ── RC15-039 #31②：Tab 顺序 = 视觉顺序（顶部按钮 → 侧栏 → 内容区），焦点环可见
     def _is_focusable(self, widget: Any) -> bool:

@@ -325,6 +325,71 @@ def test_step4_inputs_show_prefilled_prices_in_a_real_window(tmp_path):
         root.destroy()
 
 
+def test_switching_rows_refreshes_price_inputs_and_does_not_write_row_a_into_row_b(tmp_path):
+    """B2（P0）：切行后输入框必须变成新行的价；直接保存不能把上一行的价写进新行。"""
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
+    import tkinter as tk
+    from djb_node.desktop.app import DesktopApp
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    book = bids_mod.BidBook(source._store)
+    book.set_prices("gpt-4o-mini", "2", "0.2", "8")
+    book.set_prices("gpt-4o", "4", "0.4", "16")
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan.update({"step": 4, "step_explicit": True, "ui_v2": True,
+                 "selected_model": "gpt-4o-mini"})
+    plan["models"] = list(plan["models"]) + [
+        {"model": "gpt-4o", "upstream_id": "up_1", "canonical": "gpt-4o",
+         "enabled": True, "announceable": True}]
+    bids = dict(plan["bids"])
+    bids["rows"] = {"gpt-4o-mini": {"min_price": "8"},
+                    "gpt-4o": {"min_price": "16"}}
+    bids["vectors"] = {
+        "gpt-4o-mini": {"price_in_cache_miss": "2", "price_in_cache_hit": "0.2",
+                        "price_out": "8"},
+        "gpt-4o": {"price_in_cache_miss": "4", "price_in_cache_hit": "0.4",
+                   "price_out": "16"},
+    }
+    plan["bids"] = bids
+    snapshot.sections["token_plan"] = plan
+    controller._snapshot = snapshot
+
+    root = tk.Tk()
+    try:
+        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
+        application.show_view("token_plan")
+        assert application._vars["price_in_cache_miss"].get() == "2"
+        target = None
+        for child in application._tree.get_children():
+            if str(application._tree.item(child, "values")[0]) == "gpt-4o":
+                target = child
+                break
+        assert target is not None
+        application._tree.selection_set(target)
+        application._on_row_select()
+
+        assert application._vars["price_in_cache_miss"].get() == "4"
+        assert application._vars["price_in_cache_hit"].get() == "0.4"
+        assert application._vars["price_out"].get() == "16"
+        application._confirm = lambda _message: True
+        application._on_action("token_plan.save_price")
+        loaded = bids_mod.BidBook(source._store).load_vectors()
+        for model, expected in (
+                ("gpt-4o-mini", {"price_in_cache_miss": "2",
+                                 "price_in_cache_hit": "0.2", "price_out": "8"}),
+                ("gpt-4o", {"price_in_cache_miss": "4",
+                            "price_in_cache_hit": "0.4", "price_out": "16"})):
+            assert {key: loaded[model].get(key) for key in expected} == expected
+    finally:
+        root.destroy()
+
+
 def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path):
     """持续共享：视图只读 controller 注入的真状态；开关真的写本机 flag（默认关）。"""
     from djb_node.config import Paths, load_config
