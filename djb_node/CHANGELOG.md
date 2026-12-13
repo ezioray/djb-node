@@ -6,6 +6,18 @@
 > `VERSION.txt` 是**构建期生成**的（built_at / commit / platform），由 `ops/release/build/*` 写入包内，
 > 仓库里不手写 —— 手写一份静态文件会被误读成构建时间。
 
+## 0.7.2 · 2026-12-13
+
+**兜底可用性修复（REL-20261213-RM-073）**。无协议契约变更。
+
+- **日探针单点否决**：每链接每天只抽 1 个代表模型，抽中模型 timeout 时旧判定把整条上游
+  置 `rejected`，`quotes` 按 `upstream_gated` 跳过全部模型（2026-12-13 现场 7/7、rows=0）。
+  改为：只要还有**本轮未判失败**且 25 h 内 L2 通过的模型，就保留上一轮上游结论；失败模型
+  自身 `inference_ok=false`，报价按模型跳过。无近期正面证据（单模型 / 全部 timeout /
+  不可达）仍判 `rejected`。新增 `tests/test_probe_daily.py` 两条例回归。
+- **`djb quotes publish --allow-empty`**：无可行报价时按成功退出（打印 skipped 原因），
+  供 systemd timer 使用；默认行为不变（无 flag 仍 exit 2，保护手工误发）。
+
 ## 0.7.1 · 2026-12-13
 
 **导航恢复（CR-20261212-CLIENT-NAV-RESTORE）+ 并入 0.6.9 线全部修复**。无协议契约变更；
