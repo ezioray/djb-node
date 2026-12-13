@@ -621,6 +621,18 @@ class UpstreamManager:
         explicit_failures = [item for item in checks
                              if not item.get("ok")
                              and item.get("error_class") != facts.PROBE_NOT_PROBED]
+        # 日探针每链接每天只抽 **1 个代表模型**（CHG-20261121-PROBE-DAILY）。抽中的
+        # 模型单点失败只说明「这个模型这次没通」，不是「整条上游坏了」；若把它当成
+        # 整条上游的否决票，一次抽样失败就会把其余健康模型一起门 24 h（2026-12-13
+        # 现场：7 个模型只抽 qwen3.7-plus，timeout ⇒ state=rejected ⇒ quotes rows=0）。
+        # 因此保留「25 h 内的 L2 正面证据」作为上游可用证据：只要还有**本轮没被判失败**
+        # 的模型在新鲜窗内 inference_ok=True，就不把 state 翻成 rejected。
+        failed_models = {str(item.get("model")) for item in explicit_failures}
+        recent_ok = [entry for entry in (ModelEntry.from_dict(raw)
+                                         for raw in record.models)
+                     if entry.id not in failed_models
+                     and entry.inference_ok is True
+                     and entry.fresh(moment, ttl=facts.PROBE_FRESH_S)]
         if not result.reachable or not checks:
             # 不可达 / **一个 enabled 模型都没有** ⇒ rejected（安全侧：没启用模型的上游
             # 不该被当成可用容量）。
@@ -629,10 +641,13 @@ class UpstreamManager:
             # 任一模型 L2 通过 ⇒ 整条 verified（0.3.4 语义；与云端 real_ok 分支一致）。
             state = "verified"
         elif explicit_failures:
-            # 一个都没通**且**确有失败（timeout / 5xx / auth / 下架 …）⇒ rejected。
-            # P0-c：``timeout`` 是真实失败，必须留在这里，否则「全部模型 timeout」会被
-            # 洗成可用；单模型 timeout 的降级由「上面那条 verified 优先」完成，不靠删失败。
-            state = "rejected"
+            # 本轮没通；若还有**未被本轮判失败**的近期正面证据 ⇒ 保留上一轮结论
+            # （失败模型自己的 inference_ok 会在下方 payload 里置 false，报价按模型跳过）。
+            # 没有任何近期正面证据（含「全部模型 timeout」「只有 1 个模型」）⇒ rejected。
+            if recent_ok:
+                state = "verified" if record.state == "rejected" else record.state
+            else:
+                state = "rejected"
         else:
             state = record.state          # 全是 not_probed：没证据，保留上一轮结论
         stamp = iso(moment)

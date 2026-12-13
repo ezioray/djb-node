@@ -493,3 +493,58 @@ def test_successful_probe_releases_upstream_gate(paths, store, credentials, mock
     released = plan_quotes(manager, now=clock())
     assert released.rows, "门解除：报价行恢复"
     assert SKIP_UPSTREAM not in released.skipped, "不许再出现 upstream_gated"
+
+
+def test_daily_single_model_failure_keeps_recent_upstream_evidence(
+        paths, store, credentials, mock, clock, monkeypatch):
+    """日探针只抽 1 个模型：抽中的模型单点失败 ≠ 整条上游 rejected。
+
+    2026-12-13 现场：7 个模型只抽 ``qwen3.7-plus``，timeout ⇒ ``state=rejected``
+    ⇒ ``quotes rows=0``，另外 3 个 12-12 刚验过的健康模型被连坐 24 h。
+    本用例锁：只要还有**未被本轮判失败**的 25 h 内 L2 正面证据，就保留上游结论；
+    失败模型自己的 ``inference_ok`` 仍置 false（报价按模型跳过）。
+    """
+    moment = clock()
+    _seed_verified(store, mock, models=("ok-model", "probe-model"),
+                   last_probe_at=moment)
+    mock.models = ["ok-model", "probe-model"]
+    # 只探 probe-model（模拟日计划的 1 个代表模型），且让这一轮推理失败。
+    monkeypatch.setattr(UpstreamManager, "_order_probe_targets",
+                        staticmethod(lambda *args, **kwargs: (["probe-model"], set())))
+    monkeypatch.setattr(probe_mod, "pick_daily_model",
+                        lambda models, day: "probe-model")
+    mock.chat_status = 500
+    manager = UpstreamManager(store, credentials)
+
+    payload = manager.probe("u1", now=moment, level="L2",
+                            daily_day=probe_mod.day_index(moment))
+    assert not any(item["ok"] for item in payload["model_checks"]), "前提：本轮没有模型通过"
+    assert [item["model"] for item in payload["model_checks"]
+            if item["ok"] is False
+            and item.get("error_class") != facts.PROBE_NOT_PROBED] == ["probe-model"]
+
+    record = store.upstream("u1")
+    assert record.state == "verified", "单模型抽样失败不许把整条上游门 24 h"
+    by_id = {item["id"]: item for item in record.models}
+    assert by_id["ok-model"]["inference_ok"] is True
+    assert by_id["probe-model"]["inference_ok"] is False
+
+    plan = plan_quotes(manager, now=moment)
+    assert [row.model for row in plan.rows] == ["ok-model"], "健康模型必须继续报价"
+    assert SKIP_UPSTREAM not in plan.skipped
+
+
+def test_daily_single_model_failure_without_evidence_still_rejects(
+        paths, store, credentials, mock, clock, monkeypatch):
+    """没有任何近期正面证据（单模型 / 全部 timeout）时仍判 rejected（安全侧不放松）。"""
+    moment = clock()
+    _seed_verified(store, mock, models=("probe-model",), last_probe_at=None)
+    mock.models = ["probe-model"]
+    monkeypatch.setattr(UpstreamManager, "_order_probe_targets",
+                        staticmethod(lambda *args, **kwargs: (["probe-model"], set())))
+    mock.chat_status = 500
+    manager = UpstreamManager(store, credentials)
+
+    manager.probe("u1", now=moment, level="L2", daily_day=probe_mod.day_index(moment))
+    assert store.upstream("u1").state == "rejected"
+    assert plan_quotes(manager, now=moment).rows == []
