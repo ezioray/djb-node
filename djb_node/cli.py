@@ -2364,6 +2364,16 @@ def cmd_quotes(args: argparse.Namespace) -> int:
     if action != "publish":
         raise UsageError("未知 quotes 动作：" + str(action))
     if not plan.rows:
+        if getattr(args, "allow_empty", False):
+            # RC10 stopgap 的 ExecStart 就是 `quotes publish`：无行时旧行为 exit 2，
+            # timer 每 60s 失败一次（7 天 9425 次）。调度侧显式加 --allow-empty 后，
+            # 「本轮没有可报价模型」是**正常空态**，由监控的 quotes_active_total=0 报警，
+            # 不再让 systemd 把空态当启动失败刷屏。
+            _emit({"rows": 0, "period_s": plan.period_s, "ttl_s": plan.ttl_s,
+                   "skipped": plan.skipped, "dry_run": False, "published": 0},
+                  as_json=_json_flag(args),
+                  text="本轮无可报价模型（" + _quotes_skip_summary(plan) + "）")
+            return 0
         raise UsageError("没有可报价的模型：" + _quotes_skip_summary(plan)
                          + "；先 djb upstream probe 体检，"
                          "再用 djb upstream price --id <id> --model <model> "
@@ -3074,6 +3084,8 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="发布周期（秒，默认 60；TTL = 2 × 周期）")
     quotes_publish.add_argument("--dry-run", action="store_true",
                                 help="只打印请求体，不发送")
+    quotes_publish.add_argument("--allow-empty", action="store_true",
+                                help="没有可报价模型时按成功退出（供 systemd timer 使用）")
     quotes_publish.set_defaults(quotes_action="publish")
     for child in quotes_sub.choices.values():
         _sub_flags(child)
