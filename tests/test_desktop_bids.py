@@ -267,6 +267,64 @@ def test_wizard_step_shows_only_that_step_and_keeps_navigation():
     assert "token_plan.discover" in {action.key for action in plain.actions}
 
 
+def test_step4_prefills_the_selected_rows_saved_prices():
+    """RM-077 B1：选中有价行时，第 4 步必须回显已存三价，不能只显示空框/灰色建议价。"""
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["step"] = 4
+    plan["step_explicit"] = True
+    plan["ui_v2"] = True
+    plan["selected_model"] = "gpt-4o-mini"
+    bids = dict(plan["bids"])
+    bids["vectors"] = {"gpt-4o-mini": {"price_in_cache_miss": "2",
+                                       "price_in_cache_hit": "0.2",
+                                       "price_out": "8"}}
+    plan["bids"] = bids
+    snapshot.sections["token_plan"] = plan
+
+    fields = {field.key: field for field in vw.build_view("token_plan", snapshot).fields}
+    assert fields["price_in_cache_miss"].value == "2"
+    assert fields["price_in_cache_hit"].value == "0.2"
+    assert fields["price_out"].value == "8"
+    assert all(fields[key].prefill for key in
+               ("price_in_cache_miss", "price_in_cache_hit", "price_out"))
+
+
+def test_step4_inputs_show_prefilled_prices_in_a_real_window(tmp_path):
+    """B1 真窗口复核：prefill=True 必须让输入框真的显示 2/0.2/8，而不是灰色建议价。"""
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
+    import tkinter as tk
+    from djb_node.desktop.app import DesktopApp
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan.update({"step": 4, "step_explicit": True, "ui_v2": True,
+                 "selected_model": "gpt-4o-mini"})
+    bids = dict(plan["bids"])
+    bids["vectors"] = {"gpt-4o-mini": {"price_in_cache_miss": "2",
+                                       "price_in_cache_hit": "0.2",
+                                       "price_out": "8"}}
+    plan["bids"] = bids
+    snapshot.sections["token_plan"] = plan
+    controller._snapshot = snapshot
+
+    root = tk.Tk()
+    try:
+        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
+        application.show_view("token_plan")
+        assert application._vars["price_in_cache_miss"].get() == "2"
+        assert application._vars["price_in_cache_hit"].get() == "0.2"
+        assert application._vars["price_out"].get() == "8"
+    finally:
+        root.destroy()
+
+
 def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path):
     """持续共享：视图只读 controller 注入的真状态；开关真的写本机 flag（默认关）。"""
     from djb_node.config import Paths, load_config
