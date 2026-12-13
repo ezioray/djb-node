@@ -357,6 +357,8 @@ class DesktopApp:
         #: 每个动作都会整页重建，``prefill=False``/secret 的框一律从空串起 → 客户刚填的
         #: 请求地址/密钥/价格在点击瞬间消失（「清空页面」）。重画前把本页的值留在这里，重画时带回。
         self._form_keep: dict[str, dict[str, str]] = {}
+        #: 灰色占位文本（RM-076）：key -> 文本；_on_action 收集草稿时必须跳过它。
+        self._placeholders: dict[str, str] = {}
         #: 本轮动作要求「已经落盘、重画时别再带回」的字段（F5，密钥即用即清）
         self._forget_keys: set[str] = set()
         #: 下一次性渲染不许走「内容没变就跳过」（动作刚落地的结论必须上屏）
@@ -4291,6 +4293,15 @@ class DesktopApp:
                                   width=28 if per_row > 1 else 44)
             if field.secret:
                 entry.configure(show="•")
+            placeholder = str(getattr(field, "placeholder", "") or "")
+            if placeholder and not initial:
+                self._show_placeholder(field.key, entry, variable, placeholder)
+                entry.bind("<FocusIn>",
+                           lambda _event, key=field.key, ent=entry, var=variable:
+                           self._clear_placeholder(key, ent, var), add="+")
+                entry.bind("<FocusOut>",
+                           lambda _event, key=field.key, ent=entry, var=variable:
+                           self._restore_placeholder(key, ent, var), add="+")
             entry.grid(row=0, column=1, sticky="ew")
             # G7（RC14）：秘密字段右侧「显示 / 隐藏」。只切 Entry 的 show 选项——
             # 不复制、不写日志、不进快照；输入框里的内容本来就只是客户刚粘的那串。
@@ -4322,7 +4333,8 @@ class DesktopApp:
             self._a11y_name(entry, field.label + ("（已掩码，粘贴新值才会覆盖）"
                                                  if field.secret else ""))
             try:                                   # 初始文本（自动刷新判「有没有在改」）
-                self._entry_initial[field.key] = str(entry.get())
+                self._entry_initial[field.key] = (
+                    "" if placeholder and not initial else str(entry.get()))
             except Exception:                      # pragma: no cover - 控件已销毁
                 self._entry_initial[field.key] = str(field.value or "")
         else:
@@ -4349,6 +4361,33 @@ class DesktopApp:
                     anchor="w", justify="left",
                     wraplength=self._wrap_hint())).grid(row=2, column=1, sticky="we",
                                                         pady=(2, 0))
+
+    def _show_placeholder(self, key: str, entry: Any, variable: Any, text: str) -> None:
+        """显示灰色占位（不写草稿；聚焦/输入时由绑定清掉）。"""
+        self._placeholders[str(key)] = str(text)
+        variable.set(str(text))
+        try:
+            entry.configure(foreground=dual.color("muted_text"))
+        except Exception:                      # pragma: no cover - 平台样式差异
+            pass
+
+    def _clear_placeholder(self, key: str, entry: Any, variable: Any) -> None:
+        text = self._placeholders.get(str(key), "")
+        if text and str(variable.get()) == text:
+            variable.set("")
+            try:
+                entry.configure(foreground=dual.color("ink"))
+            except Exception:                  # pragma: no cover
+                pass
+
+    def _restore_placeholder(self, key: str, entry: Any, variable: Any) -> None:
+        text = self._placeholders.get(str(key), "")
+        if text and not str(variable.get()).strip():
+            variable.set(text)
+            try:
+                entry.configure(foreground=dual.color("muted_text"))
+            except Exception:                  # pragma: no cover
+                pass
 
     def _entry_for(self, key: str) -> Any:
         """取某字段的输入框（没有该字段 → ``None``）；给窗口级测试与「显示密码」用。"""
@@ -4397,7 +4436,10 @@ class DesktopApp:
         self._clear_sticky()
         for name, variable in list(self._vars.items()):
             try:
-                self._controller.set_draft(name, variable.get())
+                value = variable.get()
+                if self._placeholders.get(name) == value:
+                    value = ""                          # 灰色建议价不是用户输入，绝不提交
+                self._controller.set_draft(name, value)
             except Exception:                            # 变量随旧视图销毁：跳过，不让动作静默不执行
                 continue
         result = self._controller.action(key, confirm=self._confirm)
@@ -4420,7 +4462,23 @@ class DesktopApp:
         if fields or result.effect in FORM_EFFECTS:
             self._set_field_errors(fields)
         copied = True
-        if result.effect == "copy":
+        if result.effect == "apply_price" and isinstance(payload, Mapping):
+            # 一键采用建议价：只改输入框，不落盘；用户仍需点「保存这一行价格」并确认。
+            for key in ("price_in_cache_miss", "price_in_cache_hit", "price_out"):
+                if key not in payload:
+                    continue
+                variable = self._vars.get(key)
+                entry = self._entries.get(key)
+                if variable is None:
+                    continue
+                self._placeholders.pop(key, None)
+                variable.set(str(payload.get(key) or ""))
+                if entry is not None:
+                    try:
+                        entry.configure(foreground=dual.color("ink"))
+                    except Exception:              # pragma: no cover
+                        pass
+        elif result.effect == "copy":
             copied = self.copy_text(result.payload)
         elif result.effect == "open_dir":
             self._open_dir(result.payload)

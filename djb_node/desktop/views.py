@@ -270,6 +270,9 @@ class Field:
     #: 空串 = 老行为（整页一个字段块）。非空时渲染层按分区插标题、**每组各成一块**
     #: （各自的字段 + 各自的动作按钮），于是「填地址」和「点绑定」不再在同一屏同一条按钮栏里。
     group: str = ""
+    #: 灰色占位提示（2026-12-14 RM-076）：仅当输入框为空时显示，聚焦即清空、失焦恢复；
+    #: 渲染层负责不把占位文本写进草稿/配置。空串 = 老行为（不显示占位）。
+    placeholder: str = ""
 
     def can_reveal(self) -> bool:
         """是否画「显示 / 隐藏」：只有**可编辑**的秘密字段才有意义（只读值本就是掩码）。"""
@@ -1813,6 +1816,41 @@ def _suggested_price_text(row: Mapping[str, Any] | None) -> str:
     return "—"
 
 
+def _suggested_price_values(row: Mapping[str, Any] | None) -> dict[str, str]:
+    """云端建议价行 → 三价输入框的**建议文本**（仅用于灰色占位，不提交）。
+
+    云端建议价只有输入/输出两列（``*_minor_per_million``，单位：分/百万），
+    缓存命中价没有独立建议值；按行业常见折扣给“未命中 × 10%”作为可改的起点。
+    任何缺失/0/非法值都不补 0：缺哪项就不给哪项的占位，避免把“没建议”伪装成“建议 0”。
+    """
+    from decimal import Decimal
+
+    if not isinstance(row, Mapping):
+        return {}
+
+    def _usd(key: str) -> Decimal | None:
+        raw = row.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+            return None
+        return (Decimal(raw) / Decimal(100)).quantize(Decimal("0.000001"))
+
+    def _text(value: Decimal | None) -> str:
+        if value is None:
+            return ""
+        return format(value.normalize(), "f")
+
+    miss = _usd("input_minor_per_million")
+    out = _usd("output_minor_per_million")
+    values: dict[str, str] = {}
+    if miss is not None:
+        values["price_in_cache_miss"] = _text(miss)
+        values["price_in_cache_hit"] = _text(
+            (miss * Decimal("0.10")).quantize(Decimal("0.000001")))
+    if out is not None:
+        values["price_out"] = _text(out)
+    return values
+
+
 def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
     """逐模型底价表：``模型 | 上游 | 目录 | 探针 | 本机底价 | 云端建议价 | 生效来源``。
 
@@ -1992,6 +2030,13 @@ def _token_plan(snapshot: Snapshot) -> View:
     bid_rows = _bid_rows(plan, bids)
     cloud = bids.get("cloud") if isinstance(bids.get("cloud"), Mapping) else {}
     cloud_pending = str(cloud.get("state") or "") != "ok"
+    selected_model = str(plan.get("selected_model") or "").strip()
+    suggested_rows: dict[str, Mapping[str, Any]] = {}
+    if str(cloud.get("state") or "") == "ok":
+        for item in cloud.get("models") or []:
+            if isinstance(item, Mapping) and item.get("model"):
+                suggested_rows[str(item["model"])] = item
+    suggested_for_selected = _suggested_price_values(suggested_rows.get(selected_model))
     cloud_text = (("来源 " + str(cloud.get("source"))
                    + ("（回退自 " + str(cloud.get("fallback_from")) + "）"
                       if cloud.get("fallback_from") else ""))
@@ -2100,12 +2145,15 @@ def _token_plan(snapshot: Snapshot) -> View:
                     + format(1 + facts.SERVICE_FEE_BPS / 10000.0, "g") + "）")),
         Field("输入·未命中", "", key="price_in_cache_miss", editable=True,
               prefill=False,
+              placeholder=suggested_for_selected.get("price_in_cache_miss", ""),
               hint="USD/百万 token，最多 6 位小数；0 = 免费输入"),
         Field("输入·缓存命中", "", key="price_in_cache_hit", editable=True,
               prefill=False,
+              placeholder=suggested_for_selected.get("price_in_cache_hit", ""),
               hint="必须 ≤ 未命中价；常见为未命中的 5%–25%"),
         Field("输出", "", key="price_out", editable=True,
               prefill=False,
+              placeholder=suggested_for_selected.get("price_out", ""),
               hint="USD/百万 token，必须 > 0；通常为输入价的 3–5 倍"),
         Field("云端覆盖", cloud_text, key="bid_cloud",
               hint="云端 > 本机 > 未设价"),
@@ -2165,6 +2213,12 @@ def _token_plan(snapshot: Snapshot) -> View:
         Action("token_plan.open_price_drawer", "设置这一行价格",
                group="第 4 步 · 设置价格"),
         Action("token_plan.save_price", "保存这一行价格", group="第 4 步 · 设置价格"),
+        Action("token_plan.apply_suggested_price", "采用建议价",
+               enabled=bool(suggested_for_selected),
+               reason=("" if suggested_for_selected else
+                       ("先选一行有云端建议价的模型" if not selected_model
+                        else "这一行云端建议价暂缺：不补 0，请手动填写")),
+               group="第 4 步 · 设置价格"),
         Action("token_plan.preview_report", "预览共享内容", group="第 5 步 · 开始共享"),
         # R8-F6：一次性上报是**真发**（点击 + 确认 → worker 逐条 POST）。
         # 未绑定 / 无底价 / 正在上报时置灰，并在 reason 里写具体原因（不再说「接口未开通」）。

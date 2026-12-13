@@ -627,3 +627,107 @@ def test_zero_cache_price_survives_save_and_reload():
     assert loaded["price_in_cache_hit"] == "0"
     assert loaded["price_out"] == "0.5"
     assert loaded["min_price"] == "0.5"
+
+
+# ─────────────────────────────────────────── RM-076：建议价占位 / 一键采用
+def test_suggested_price_values_only_uses_positive_input_output_and_10pct_hit():
+    values = vw._suggested_price_values({
+        "input_minor_per_million": 150, "output_minor_per_million": 600,
+        "price_min_minor": 999, "price_max_minor": 999,
+    })
+    assert values == {"price_in_cache_miss": "1.5",
+                      "price_in_cache_hit": "0.15", "price_out": "6"}
+    # 0 / 缺字段不补 0：没有建议就不显示占位
+    assert vw._suggested_price_values({"input_minor_per_million": 0,
+                                        "output_minor_per_million": 0}) == {}
+    assert vw._suggested_price_values({"input_minor_per_million": 100}) == {
+        "price_in_cache_miss": "1", "price_in_cache_hit": "0.1"}
+
+
+def test_suggested_price_placeholders_and_apply_action_are_wired_to_the_selected_row():
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["selected_model"] = "gpt-4o-mini"
+    plan["bids"] = dict(plan["bids"])
+    plan["bids"]["cloud"] = {"state": "ok", "models": [{
+        "model": "gpt-4o-mini", "input_minor_per_million": 150,
+        "output_minor_per_million": 600}]}
+    snapshot.sections["token_plan"] = plan
+    view = vw.build_view("token_plan", snapshot)
+    fields = {field.key: field for field in view.fields}
+    assert fields["price_in_cache_miss"].placeholder == "1.5"
+    assert fields["price_in_cache_hit"].placeholder == "0.15"
+    assert fields["price_out"].placeholder == "6"
+    action = next(item for item in view.actions
+                  if item.key == "token_plan.apply_suggested_price")
+    assert action.enabled is True and action.reason == ""
+
+
+def test_apply_suggested_price_returns_payload_without_saving_the_ledger():
+    source = _Source(_Store())
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["bids"] = dict(plan["bids"])
+    plan["bids"]["cloud"] = {"state": "ok", "models": [{
+        "model": "gpt-4o-mini", "input_minor_per_million": 150,
+        "output_minor_per_million": 600}]}
+    snapshot.sections["token_plan"] = plan
+    controller._snapshot = snapshot
+    result = controller.action("token_plan.apply_suggested_price")
+    assert result.ok and result.effect == "apply_price"
+    assert result.payload == {"price_in_cache_miss": "1.5",
+                              "price_in_cache_hit": "0.15", "price_out": "6"}
+    # 一键采用只填表，不写账本；必须再点保存
+    assert source._store.kv.get(bids_mod.BIDS_KV_KEY) is None
+
+
+def test_apply_suggested_price_is_disabled_when_cloud_has_no_suggestion():
+    view = vw.build_view("token_plan", _plan_snapshot())
+    action = next(item for item in view.actions
+                  if item.key == "token_plan.apply_suggested_price")
+    assert action.enabled is False
+    assert "建议价暂缺" in action.reason or "先选" in action.reason
+
+
+def test_placeholder_is_gray_and_never_submitted_as_a_price(tmp_path):
+    """真窗口：建议价只做占位；点保存时提交的是采用后的值，不是占位文本。"""
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
+    import tkinter as tk
+    from djb_node.desktop.app import DesktopApp
+
+    source = _Source(_Store())
+    source._home = str(tmp_path)
+    controller = _controller(source)
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    snapshot = _plan_snapshot()
+    plan = dict(snapshot.sections["token_plan"])
+    plan["bids"] = dict(plan["bids"])
+    plan["bids"]["cloud"] = {"state": "ok", "models": [{
+        "model": "gpt-4o-mini", "input_minor_per_million": 150,
+        "output_minor_per_million": 600}]}
+    snapshot.sections["token_plan"] = plan
+    controller._snapshot = snapshot
+
+    root = tk.Tk()
+    root.geometry("1200x800")
+    try:
+        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
+        application._confirm = lambda _message: True
+        application.show_view("token_plan")
+        entry = application._entry_for("price_in_cache_miss")
+        assert entry is not None and entry.get() == "1.5"       # 灰色占位可见
+        # 一键采用：填入 1.5 / 0.15 / 6（仍不落盘）
+        application._on_action("token_plan.apply_suggested_price")
+        assert entry.get() == "1.5"
+        # 再点保存：提交的是输入框里的真实值；占位没有被当成空值/文本写进草稿
+        application._on_action("token_plan.save_price")
+        saved = source._store.kv[bids_mod.BIDS_KV_KEY]["bids"]["gpt-4o-mini"]
+        assert saved["price_in_cache_miss"] == "1.5"
+        assert saved["price_in_cache_hit"] == "0.15"
+        assert saved["price_out"] == "6"
+    finally:
+        root.destroy()

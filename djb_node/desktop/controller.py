@@ -31,8 +31,8 @@ from .datasource import (LOG_LEVELS, SECTIONS, DataSource, LocalDataSource, Prov
 from .views import (BIND_RECOVER_FAILED_TEMPLATE, BIND_RECOVER_RETRY_LABEL,
                     BIND_RECOVER_SUCCESS_TEXT, BIND_RECOVER_WEB_LABEL,
                     BIND_RECOVERING_TEXT, REPORT_SKIP_TEXT, VIEW_KEYS, VIEW_TITLES,
-                    YIELD_PRESET_BY_KEY, YIELD_PRESET_BY_LABEL, View, build_view,
-                    public_reason)
+                    YIELD_PRESET_BY_KEY, YIELD_PRESET_BY_LABEL, View,
+                    _suggested_price_values, build_view, public_reason)
 from .. import facts
 
 __all__ = ["ActionResult", "ControlOutcome", "DesktopController", "LocalControlChannel",
@@ -1500,6 +1500,31 @@ class DesktopController:
             detail = "输出 " + str(saved.get("price_out"))
         return ActionResult("已保存「" + model + "」三价：" + detail
                             + " USD / 百万 token（只在本机，未上报）", effect="refresh")
+
+    def _act_token_plan_apply_suggested_price(self, *, confirm=None) -> ActionResult:
+        """把云端建议价填进三价输入框（不落盘；用户仍需点保存并确认）。"""
+        model = str(self.selected.get("token_plan") or "").strip()
+        if not model:
+            return ActionResult("先在上面的表格里选一行模型，再采用建议价", ok=False)
+        plan = self.snapshot.get("token_plan")
+        bids = plan.get("bids") if isinstance(plan, Mapping) else None
+        cloud = bids.get("cloud") if isinstance(bids, Mapping) else None
+        if not isinstance(cloud, Mapping) or str(cloud.get("state") or "") != "ok":
+            return ActionResult("云端建议价暂缺（不补 0）：请手动填写三价，或稍后刷新再试",
+                                ok=False)
+        row = None
+        for item in cloud.get("models") or []:
+            if isinstance(item, Mapping) and str(item.get("model") or "") == model:
+                row = item
+                break
+        values = _suggested_price_values(row)
+        if not values:
+            return ActionResult("「" + model + "」没有可用的云端建议价（不补 0）：请手动填写",
+                                ok=False)
+        return ActionResult(
+            "已按云端建议价填入「" + model + "」：请核对三价后点「保存这一行价格」；"
+            "灰色建议价不会自动提交。",
+            effect="apply_price", payload=values)
 
     def _act_token_plan_open_price_drawer(self, *, confirm=None) -> ActionResult:
         """第 3 步：打开当前行的三价抽屉（视图层 effect=price_drawer 渲染）。"""
