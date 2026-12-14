@@ -59,3 +59,36 @@ def test_normal_node_has_no_retired_entry() -> None:
     view = vw._token_plan(_snapshot("", state="online"))
     assert view.cards[0].value == vw.MARK_DONE + " 已上线"
     assert not [a for a in view.actions if a.key == "token_plan.goto_access_reset"]
+
+
+def test_retired_ui_v2_primary_action_is_reset_not_disabled_bind() -> None:
+    from tests.test_tokenplan_ui_v2_20261211 import _snapshot as ui_snapshot
+
+    snapshot = ui_snapshot(bound=True, step=0, step_explicit=False, ui_v2=True)
+    access = dict(snapshot.sections["access"])
+    access["daemon"] = {"reason_code": "retired", "reason": "已清退"}
+    snapshot.sections["access"] = access
+    view = vw._token_plan(snapshot)
+    core = [action for action in view.actions if action.group == "当前步骤"]
+    assert core and core[0].key == "token_plan.goto_access_reset"
+    assert core[0].primary is True and core[0].enabled is True
+    assert all(not (action.primary and not action.enabled) for action in view.actions)
+
+
+def test_offline_local_only_receipts_not_counted_as_verified(monkeypatch, tmp_path) -> None:
+    from tests.test_desktop_nodecloud import _seed_local_receipt
+
+    _seed_local_receipt(tmp_path, "r1", "t1", signature_hex="a" * 64)
+    source = ds.LocalDataSource(home=tmp_path)
+
+    def _offline(*_args, **_kwargs):
+        raise ds.ProviderError("offline")
+
+    monkeypatch.setattr(source, "_cloud_pages", _offline)
+    section = source._receipts()
+    assert section["origin"] == "local"
+    assert section["rows"][0]["local_check"] == "local_only"
+    snapshot = ds.Snapshot({"receipts": section})
+    text = vw._receipts(snapshot).plain_text()
+    assert "仅本机（未云端比对）" in text
+    assert "仅本机副本" in text

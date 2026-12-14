@@ -953,9 +953,10 @@ class LocalDataSource:
                 row.setdefault("local_check", _receipt_local_check(
                     row, own.get(str(row.get("receipt_id") or ""))))
         elif rows:
-            # 行本来就来自本机：它们就是本机数据，「有没有副本」这问题不成立
+            # 行本来就来自本机（云端不可用回退）：没有云端受理记录可比对，
+            # 不能说「一致/已验证」；如实标 local_only，由视图写「仅本机」。
             for row in rows:
-                row["local_check"] = "match" if origin == "local" else "no_local"
+                row["local_check"] = "local_only" if origin == "local" else "no_local"
         if not rows and not local_ok:
             # 两边都读不到：不能说「0 张」，那是把缺数据说成零
             raise ProviderError("；".join(filter(None, (note, local_note))),

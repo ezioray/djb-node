@@ -900,6 +900,16 @@ class Daemon:
         # 上游地址：manager 每次都读 store，换实例只为把「已重载」这件事做实
         self.upstreams = UpstreamManager(self.store, self.credentials, http=self.http)
         upstream_count = len(self.upstreams.list())
+        # 凭据文件可能被 `djb auth --recover/--pair/--set-key` 跨进程改写：
+        # 重载时同步 client_key，避免运行中的 daemon 继续用已撤销/旧密钥。
+        try:
+            current_key = self.credentials.client_key()
+            if (self.api is not None and current_key
+                    and getattr(self.api, "client_key", None) != current_key):
+                self.api.client_key = current_key
+                applied.append("credentials:client_key")
+        except Exception as exc:                           # pragma: no cover - 防御
+            notes.append("凭据刷新失败：" + (str(exc) or type(exc).__name__))
         applied.extend(self._apply_subsystem_toggles(fresh))
         self._reload_count += 1
         fingerprint = sha256_hex(json.dumps(fresh.to_dict(), sort_keys=True,

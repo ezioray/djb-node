@@ -98,6 +98,29 @@ def test_explicit_recover_command_swaps_key_and_keeps_identity(home, mock_server
     assert CredentialStore(paths).client_key() == RECOVERED_KEY
 
 
+def test_recover_notifies_running_daemon_to_reload_credentials(
+        home, mock_server, capsys, monkeypatch):
+    import djb_node.cli as cli_mod
+
+    calls: list[dict] = []
+
+    class FakeControl:
+        def __init__(self, paths):
+            pass
+
+        def call(self, command, timeout=5.0):
+            calls.append(command)
+            return {"ok": True}
+
+    monkeypatch.setattr(cli_mod, "ControlClient", FakeControl)
+    paths = _prepare(home, mock_server)
+    mock_server.register_client_key = RECOVERED_KEY
+    capsys.readouterr()
+    assert main(["auth", "--recover", "--json"]) == 0
+    assert {"cmd": "reload"} in calls
+    assert CredentialStore(paths).client_key() == RECOVERED_KEY
+
+
 # ─────────────────────────────────────────────── 身份变化：拒绝改写本机身份
 def test_node_id_mismatch_refuses_to_rebind_and_tells_owner_to_contact_support(
         home, mock_server, capsys):

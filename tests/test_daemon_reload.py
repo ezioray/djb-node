@@ -61,6 +61,19 @@ def test_reload_without_changes_is_idempotent(paths, store, credentials, clock):
     assert daemon.config.log_level == "info"
 
 
+def test_reload_refreshes_rotated_client_key(paths, store, credentials, clock):
+    from types import SimpleNamespace
+
+    credentials.set_node("node-1", "ck_old_0123456789abcdef")
+    daemon = make_daemon(paths, store, credentials, clock, ClientConfig(log_level="info"))
+    daemon.api = SimpleNamespace(client_key="ck_old_0123456789abcdef")
+    credentials.set_node("node-1", "ck_new_0123456789abcdef")
+    result = daemon.reload_config()
+    assert result["ok"] is True
+    assert "credentials:client_key" in result["applied"]
+    assert daemon.api.client_key == "ck_new_0123456789abcdef"
+
+
 def test_reload_applies_changed_fields_once(paths, store, credentials, clock):
     daemon = make_daemon(paths, store, credentials, clock, ClientConfig(log_level="info"))
     write_config(paths, {"log_level": "debug", "update_channel": "beta",
