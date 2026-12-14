@@ -754,3 +754,36 @@ def test_daemon_flush_purges_expired_acked_local_copies(
     later = clock.current + timedelta(days=facts.RECEIPT_ACKED_RETENTION_DAYS + 1)
     daemon._flush_receipts(later)
     assert store.receipt("r-old") is None
+
+
+def test_signing_secret_whitespace_is_stripped_and_blank_rejected(tmp_path):
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    credentials = CredentialStore(paths)
+    secret = "ab" * 32
+    credentials.set_node("node-1", "ck_1", signing_secret="  " + secret + "\n")
+    assert credentials.provider_signing_secret() == secret
+    assert credentials.provider_signing_key() == secret.encode("utf-8")
+    credentials.set_provider_signing_secret("\t" + secret + "  ")
+    assert credentials.provider_signing_secret() == secret
+    with pytest.raises(AuthError):
+        credentials.set_node("node-1", "ck_1", signing_secret="   ")
+    with pytest.raises(AuthError):
+        credentials.set_provider_signing_secret("\n\t ")
+
+
+def test_reload_rebuilds_factory_when_provider_key_info_is_none(
+        paths, store, credentials, mock, clock):
+    from tests.test_daemon import _daemon
+
+    credentials.set_node("node-1", "ck_0123456789abcdef",
+                         signing_secret="ab" * 32)
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    old_key = daemon.factory.provider_key
+    replacement = b"\x01" * 32
+    credentials.provider_signing_key_info = lambda: (None, "none")
+    credentials.provider_signing_key = lambda: replacement
+    result = daemon.reload_config()
+    assert "credentials:signing_key" in result["applied"]
+    assert daemon.factory.provider_key == replacement
+    assert daemon.factory.provider_key != old_key

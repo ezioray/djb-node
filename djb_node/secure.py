@@ -82,7 +82,7 @@ class CredentialStore:
                 raise AuthError("signing_secret 必须是非空字符串")
             # 注册响应下发的节点供方签名密钥（= 云端 derive_secret(node_id)）。
             # 与 client_key 一样只落 0600 凭据文件，绝不进日志/诊断/事件。
-            data["signing_secret"] = signing_secret
+            data["signing_secret"] = signing_secret.strip()
         elif previous_node_id and previous_node_id != node_id:
             # 换节点身份且新响应没带 secret：旧 secret 属于旧 node_id，必须清掉，
             # 否则会用旧节点密钥给新节点收据签名（云端按新 node_id 派生密钥验签必拒）。
@@ -95,12 +95,15 @@ class CredentialStore:
         if not isinstance(signing_secret, str) or not signing_secret.strip():
             raise AuthError("signing_secret 必须是非空字符串")
         data = self._load_all()
-        data["signing_secret"] = signing_secret
+        data["signing_secret"] = signing_secret.strip()
         self._save_all(data)
 
     def provider_signing_secret(self) -> str | None:
         value = self._load_all().get("signing_secret")
-        return str(value) if isinstance(value, str) and value else None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return None
 
     def set_client_key(self, client_key: str) -> None:
         if not client_key:

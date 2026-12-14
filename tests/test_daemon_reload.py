@@ -13,6 +13,8 @@ daemon 已停止时拒绝重载、CLI 的三种返回、桌面端 reloader 的�
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -311,3 +313,200 @@ def test_desktop_save_message_carries_reload_failure_reason(tmp_path):
     ok = ok_service.save(config)
     assert ok.effective is True and ok.reload == RELOAD_OK
     assert "配置生效" in ok.message
+
+
+# ─────────────────────────────────────────────── 二次复核：常驻客户端凭据/地址热刷新
+class _ReloadChannelStub:
+    instances: list["_ReloadChannelStub"] = []
+    die_first = False
+
+    def __init__(self, paths, config, credentials, **kwargs) -> None:
+        self.config = config
+        self.credentials = credentials
+        self.api = kwargs.get("api")
+        self.samples: list[str | None] = []
+        self.stop_event: threading.Event | None = None
+        _ReloadChannelStub.instances.append(self)
+
+    def snapshot(self) -> dict:
+        return {"state": "polling", "jobs_done": 0, "jobs_failed": 0,
+                "last_job_id": None, "last_error": None}
+
+    def run(self, stop_event: threading.Event) -> None:
+        self.stop_event = stop_event
+        if self.die_first and len(_ReloadChannelStub.instances) == 1:
+            return
+        while not stop_event.is_set():
+            self.samples.append(getattr(self.api, "client_key", None))
+            stop_event.wait(0.01)
+
+
+class _GatewayStub:
+    """同时可作 ChannelClient / ModelSyncClient / NotificationStore 替身。"""
+    instances: list["_GatewayStub"] = []
+
+    def __init__(self, paths, config=None, credentials=None, **kwargs) -> None:
+        self.paths = paths
+        self.config = config
+        self.api = kwargs.get("api")
+        self.stop_event: threading.Event | None = None
+        _GatewayStub.instances.append(self)
+
+    def snapshot(self) -> dict:
+        return {"state": "polling", "jobs_done": 0, "jobs_failed": 0,
+                "last_job_id": None, "last_error": None}
+
+    def status(self) -> dict:
+        return {}
+
+    def run(self, stop_event: threading.Event) -> None:
+        self.stop_event = stop_event
+        stop_event.wait(30)
+
+    run_periodic = run
+
+    def close(self) -> None:
+        pass
+
+
+def _wait_until(predicate, timeout: float = 2.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
+def test_reload_updates_live_channel_api_key_and_keeps_polling(
+        paths, store, credentials, clock, monkeypatch):
+    from djb_node import daemon as daemon_module
+
+    monkeypatch.setattr(daemon_module, "ChannelClient", _ReloadChannelStub)
+    _ReloadChannelStub.instances = []
+    _ReloadChannelStub.die_first = False
+    credentials.set_node("node-1", "ck_old_0123456789abcdef")
+    daemon = make_daemon(paths, store, credentials, clock,
+                         ClientConfig(extra={facts.CHANNEL_FLAG: True}))
+    daemon._start_channel()
+    channel = daemon._channel
+    thread = daemon._channel_thread
+    try:
+        assert _wait_until(lambda: "ck_old_0123456789abcdef" in channel.samples)
+        credentials.set_node("node-1", "ck_new_0123456789abcdef")
+        result = daemon.reload_config()
+        assert "channel:credentials" in result["applied"]
+        assert channel.api.client_key == "ck_new_0123456789abcdef"
+        assert _wait_until(
+            lambda: "ck_new_0123456789abcdef" in channel.samples)
+        assert thread is not None and thread.is_alive()
+    finally:
+        daemon._stop_channel()
+
+
+def test_reload_restarts_dead_channel_when_credentials_rotate(
+        paths, store, credentials, clock, monkeypatch):
+    from djb_node import daemon as daemon_module
+
+    monkeypatch.setattr(daemon_module, "ChannelClient", _ReloadChannelStub)
+    _ReloadChannelStub.instances = []
+    _ReloadChannelStub.die_first = True
+    credentials.set_node("node-1", "ck_old_0123456789abcdef")
+    daemon = make_daemon(paths, store, credentials, clock,
+                         ClientConfig(extra={facts.CHANNEL_FLAG: True}))
+    daemon._start_channel()
+    first_thread = daemon._channel_thread
+    assert first_thread is not None
+    first_thread.join(timeout=2.0)
+    assert not first_thread.is_alive()
+    assert len(_ReloadChannelStub.instances) == 1
+    try:
+        credentials.set_node("node-1", "ck_new_0123456789abcdef")
+        result = daemon.reload_config()
+        assert "channel:restarted" in result["applied"]
+        assert len(_ReloadChannelStub.instances) == 2
+        thread = daemon._channel_thread
+        assert thread is not None and thread.is_alive()
+        assert daemon._channel.api.client_key == "ck_new_0123456789abcdef"
+    finally:
+        daemon._stop_channel()
+
+
+def test_reload_refreshes_model_sync_and_notifications_credentials(
+        paths, store, credentials, clock):
+    from types import SimpleNamespace
+
+    credentials.set_node("node-1", "ck_old_0123456789abcdef")
+    daemon = make_daemon(paths, store, credentials, clock)
+    daemon._model_sync = SimpleNamespace(api=SimpleNamespace(
+        client_key="ck_old_0123456789abcdef"))
+    daemon._notifications = SimpleNamespace(api=SimpleNamespace(
+        client_key="ck_old_0123456789abcdef"))
+    credentials.set_node("node-1", "ck_new_0123456789abcdef")
+    result = daemon.reload_config()
+    assert "model_sync:credentials" in result["applied"]
+    assert "notifications:credentials" in result["applied"]
+    assert daemon._model_sync.api.client_key == "ck_new_0123456789abcdef"
+    assert daemon._notifications.api.client_key == "ck_new_0123456789abcdef"
+
+
+def test_reload_gateway_url_restarts_channel_model_sync_and_notifications(
+        paths, store, credentials, clock, monkeypatch):
+    from djb_node import daemon as daemon_module
+
+    monkeypatch.delenv(facts.NOTIFICATIONS_ENV, raising=False)
+    monkeypatch.setattr(daemon_module, "ChannelClient", _GatewayStub)
+    monkeypatch.setattr(daemon_module, "ModelSyncClient", _GatewayStub)
+    monkeypatch.setattr(daemon_module, "NotificationStore", _GatewayStub)
+    _GatewayStub.instances = []
+    credentials.set_node("node-1", "ck_0123456789abcdef")
+    flags = {facts.CHANNEL_FLAG: True, facts.MODEL_SYNC_FLAG: True,
+             facts.NOTIFICATIONS_FLAG: True}
+    old_url = "http://old-gateway.invalid"
+    new_url = "http://new-gateway.invalid"
+    daemon = make_daemon(paths, store, credentials, clock,
+                         ClientConfig(gateway_url=old_url, extra=flags))
+    daemon._start_channel()
+    daemon._start_model_sync()
+    daemon._start_notifications()
+    assert len(_GatewayStub.instances) == 3
+    try:
+        save_config(paths, ClientConfig(gateway_url=new_url, extra=flags))
+        result = daemon.reload_config()
+        assert "gateway_url" in result["applied"]
+        assert "channel:restarted" in result["applied"]
+        assert "model_sync:restarted" in result["applied"]
+        assert "notifications:restarted" in result["applied"]
+        assert len(_GatewayStub.instances) == 6
+        assert daemon._channel.config.gateway_url == new_url
+        assert daemon._channel.api.base_url == new_url
+        assert daemon._model_sync.config.gateway_url == new_url
+        assert daemon._model_sync.api.base_url == new_url
+        assert daemon._notifications.config.gateway_url == new_url
+        assert daemon._notifications.api.base_url == new_url
+    finally:
+        daemon._stop_channel()
+        daemon._stop_model_sync()
+        daemon._stop_notifications()
+
+
+def test_reload_applies_subsystem_flag_changes_against_previous_config(
+        paths, store, credentials, clock, monkeypatch):
+    from djb_node import daemon as daemon_module
+
+    monkeypatch.setattr(daemon_module, "ModelSyncClient", _GatewayStub)
+    _GatewayStub.instances = []
+    daemon = make_daemon(paths, store, credentials, clock,
+                         ClientConfig(extra={facts.MODEL_SYNC_FLAG: False}))
+    save_config(paths, ClientConfig(extra={facts.MODEL_SYNC_FLAG: True}))
+    started = daemon.reload_config()
+    assert "model_sync:started" in started["applied"]
+    assert daemon._model_sync_thread is not None
+    assert daemon._model_sync_thread.is_alive()
+    try:
+        save_config(paths, ClientConfig(extra={facts.MODEL_SYNC_FLAG: False}))
+        stopped = daemon.reload_config()
+        assert "model_sync:stopped" in stopped["applied"]
+        assert daemon._model_sync_thread is None
+    finally:
+        daemon._stop_model_sync()
