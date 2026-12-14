@@ -307,6 +307,26 @@ def test_polled_job_discarded_when_stop_event_set(paths, credentials, events):
     assert [e["event"] for e in events].count("channel.job_received") == 0
 
 
+def test_poll_401_records_failed_key_for_watchdog(paths, credentials, events):
+    class FixedKeyApi:
+        def __init__(self, key: str) -> None:
+            self.client_key = key
+
+        def poll_channel(self, wait_s: int = facts.CHANNEL_POLL_WAIT_S):
+            raise AuthError("凭据失效", code=40101)
+
+        def submit_channel_result(self, payload):
+            return {"accepted": [payload["job_id"]], "duplicate": False}
+
+    client = _client(paths, credentials, api=FixedKeyApi("placeholder"))
+    key = credentials.client_key()
+    assert key
+    client.api = FixedKeyApi(key)
+    client.run(threading.Event())
+    assert client.auth_failed_key() == key
+    assert [e["event"] for e in events].count("channel.auth_failed") == 1
+
+
 def test_poll_errors_backoff_1_5_30(paths, credentials, events):
     delays: list[float] = []
     api = FakeApi([NetworkError("net", code=50903)] * 4)
@@ -719,6 +739,33 @@ class _BlockingChannel:
             stop_event.wait(30)
 
 
+class _AuthFailChannel:
+    instances: list["_AuthFailChannel"] = []
+    fail_key: str | None = None
+
+    def __init__(self, paths, config, credentials, **kwargs) -> None:
+        self.config = config
+        self.api = kwargs.get("api")
+        self.stop_event: threading.Event | None = None
+        self._auth_failed_key: str | None = None
+        _AuthFailChannel.instances.append(self)
+
+    def snapshot(self):
+        return {"state": "stopping", "jobs_done": 0, "jobs_failed": 0,
+                "last_job_id": None, "last_error": "AuthError"}
+
+    def auth_failed_key(self):
+        return self._auth_failed_key
+
+    def run(self, stop_event):
+        self.stop_event = stop_event
+        key = getattr(self.api, "client_key", None)
+        if key == _AuthFailChannel.fail_key:
+            self._auth_failed_key = key
+            return
+        stop_event.wait(30)
+
+
 def test_daemon_tick_watchdog_restarts_dead_channel(daemon_env, monkeypatch):
     paths, store, credentials, mock, make_daemon = daemon_env
     from djb_node import daemon as daemon_module
@@ -772,6 +819,95 @@ def test_daemon_stop_timeout_keeps_single_channel_and_tick_recovers(
         assert daemon._channel_thread is not None and daemon._channel_thread.is_alive()
     finally:
         first.release.set()
+        daemon.stop()
+
+
+def test_watchdog_without_client_key_does_not_start_or_retry(
+        daemon_env, clock, monkeypatch, events):
+    paths, store, credentials, mock, make_daemon = daemon_env
+    from djb_node import daemon as daemon_module
+
+    StubChannel.instances = []
+    monkeypatch.setattr(daemon_module, "ChannelClient", StubChannel)
+    config = ClientConfig(gateway_url=mock.base_url, mirror_port=1717,
+                          extra={facts.CHANNEL_FLAG: True,
+                                 facts.PROBE_FLAG_PERIODIC: False})
+    daemon = make_daemon(paths, store, credentials, mock, config=config,
+                         clock=clock)
+    monkeypatch.setattr(daemon, "_register", lambda: False)
+    monkeypatch.setattr(daemon, "_heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(daemon, "_fetch_policy", lambda *a, **k: None)
+    monkeypatch.setattr(daemon, "_flush_receipts", lambda *a, **k: None)
+    daemon._started = True
+    try:
+        assert not credentials.client_key()
+        daemon._start_channel()
+        for _ in range(5):
+            clock.advance(1)
+            daemon.tick(clock())
+        assert StubChannel.instances == []
+        assert daemon._channel_thread is None
+        assert [e["event"] for e in events].count("channel.thread_started") == 0
+    finally:
+        daemon._stop_channel()
+
+
+def test_watchdog_backs_off_same_key_auth_failure_and_recovers_on_rotation(
+        daemon_env, clock, monkeypatch, events):
+    from tests.mock_m02 import CLIENT_KEY
+    paths, store, credentials, mock, make_daemon = daemon_env
+    from djb_node import daemon as daemon_module
+
+    _AuthFailChannel.instances = []
+    _AuthFailChannel.fail_key = CLIENT_KEY
+    monkeypatch.setattr(daemon_module, "ChannelClient", _AuthFailChannel)
+    config = ClientConfig(gateway_url=mock.base_url, mirror_port=1717,
+                          extra={facts.CHANNEL_FLAG: True,
+                                 facts.PROBE_FLAG_PERIODIC: False})
+    daemon = make_daemon(paths, store, credentials, mock, config=config,
+                         clock=clock)
+    daemon.start()
+    first_thread = daemon._channel_thread
+    assert first_thread is not None
+    first_thread.join(2.0)
+    capture = Capture()
+    logger = logging_setup.get_logger()
+    logger.addHandler(capture)
+    try:
+        assert len(_AuthFailChannel.instances) == 1
+        assert not first_thread.is_alive()
+        monkeypatch.setattr(daemon, "_heartbeat", lambda *a, **k: None)
+        monkeypatch.setattr(daemon, "_fetch_policy", lambda *a, **k: None)
+        monkeypatch.setattr(daemon, "_flush_receipts", lambda *a, **k: None)
+        for _ in range(5):
+            clock.advance(1)
+            daemon.tick(clock())
+        assert len(_AuthFailChannel.instances) == 1
+        assert [e["event"] for e in capture.items].count(
+            "channel.watchdog_backoff") == 1
+        clock.advance(30)
+        daemon.tick(clock())
+        assert len(_AuthFailChannel.instances) == 2
+        second_thread = daemon._channel_thread
+        assert second_thread is not None
+        second_thread.join(2.0)
+        assert not second_thread.is_alive()
+        clock.advance(1)
+        daemon.tick(clock())
+        assert len(_AuthFailChannel.instances) == 2
+        assert [e["event"] for e in capture.items].count(
+            "channel.watchdog_backoff") == 2
+        rotated = "ck_" + "rotated_watchdog_key_0123456789"
+        credentials.set_node("node-1", rotated)
+        clock.advance(1)
+        daemon.tick(clock())
+        assert len(_AuthFailChannel.instances) == 3
+        assert _AuthFailChannel.instances[2].api.client_key == rotated
+        assert daemon._channel_thread is not None and daemon._channel_thread.is_alive()
+        assert [e["event"] for e in capture.items].count(
+            "channel.watchdog_backoff") == 2
+    finally:
+        logger.removeHandler(capture)
         daemon.stop()
 
 

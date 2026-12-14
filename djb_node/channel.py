@@ -356,6 +356,7 @@ class ChannelClient:
         self._last_error: str | None = None
         self._last_job_id: str | None = None
         self._last_job_at: str | None = None
+        self._auth_failed_key: str | None = None
         self._lock = threading.Lock()
 
     # ── 观察面（status / 诊断；不含正文与令牌）
@@ -375,6 +376,11 @@ class ChannelClient:
         with self._lock:
             self._state = state
 
+    def auth_failed_key(self) -> str | None:
+        """最近一次因 401/403 退出时使用的 client_key（仅内存内比较，不进日志/status）。"""
+        with self._lock:
+            return self._auth_failed_key
+
     # ── 默认本机调用
     def _default_chat_call(self, body: dict[str, Any], timeout: float) -> Any:
         return self.http.request(
@@ -393,6 +399,7 @@ class ChannelClient:
     # ── 主循环
     def run(self, stop_event: threading.Event) -> None:
         """长轮询主循环（阻塞，直到 stop_event 或 401/403）。"""
+        self._auth_failed_key = None
         self._set_state("polling")
         event("channel.started", port=self.port,
               node_id=self.credentials.node_id(), wait_s=facts.CHANNEL_POLL_WAIT_S)
@@ -423,6 +430,7 @@ class ChannelClient:
                         continue
                     self._last_error = type(exc).__name__
                     self._set_state("stopping")
+                    self._auth_failed_key = request_key
                     event("channel.auth_failed", level="warning",
                           error=type(exc).__name__, code=exc.code,
                           node_id=self.credentials.node_id())
