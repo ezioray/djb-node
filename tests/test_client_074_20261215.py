@@ -787,3 +787,17 @@ def test_reload_rebuilds_factory_when_provider_key_info_is_none(
     assert "credentials:signing_key" in result["applied"]
     assert daemon.factory.provider_key == replacement
     assert daemon.factory.provider_key != old_key
+
+
+def test_describe_provider_key_source_ignores_blank_signing_secret(tmp_path):
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    credentials = CredentialStore(paths)
+    credentials.set_node("node-1", "ck_1", signing_secret="ab" * 32)
+    assert credentials.describe()["provider_signing_key_source"] == "node"
+    data = credentials._load_all()
+    data["signing_secret"] = "   \t"
+    credentials._save_all(data)
+    described = credentials.describe()
+    assert described["provider_signing_key_source"] != "node"
+    assert described["provider_signing_key_source"] in ("local", "none")

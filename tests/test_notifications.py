@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import threading
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -24,11 +25,13 @@ from tests.mock_notify import MockNotify
 
 SECRET = "ck_" + "test_notify_key_0123456789abcdef"
 NOW = "2026-10-24T00:00:00Z"
+ITEM_EXPIRES_AT = (datetime.now(timezone.utc) + timedelta(days=3650)).strftime(
+    "%Y-%m-%dT%H:%M:%SZ")
 ITEM = {"id": "n-1", "severity": "P1", "category": "quota",
         "template_key": "quota.near_limit",
         "payload": {"threshold_pct": 90, "window": "daily"},
         "created_at": "2026-10-23T00:00:00Z",
-        "expires_at": "2026-11-23T00:00:00Z"}
+        "expires_at": ITEM_EXPIRES_AT}
 
 
 # ─────────────────────────────────────────────────────────── 夹具 / 替身

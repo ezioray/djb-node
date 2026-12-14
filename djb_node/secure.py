@@ -214,7 +214,7 @@ class CredentialStore:
                 data.get("signing_secret") is not None
                 or os.path.exists(self.paths.provider_key_file)),
             "provider_signing_key_source": (
-                "node" if data.get("signing_secret")
+                "node" if self.provider_signing_secret()
                 else ("local" if os.path.exists(self.paths.provider_key_file) else "none")),
             "buffer_key": os.path.exists(self.paths.buffer_key_file),
         }

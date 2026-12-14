@@ -297,6 +297,9 @@ class Daemon:
         self._notifications: NotificationStore | None = None
         self._notifications_thread: threading.Thread | None = None
         self._notifications_stop: threading.Event | None = None
+        # 网关地址热切换时，旧线程 join 超时仍未退出：记下待重启，等旧线程退出后
+        # 由 tick watchdog 用新配置启动，避免同时存在两条常驻线程。
+        self._pending_subsystem_restarts: set[str] = set()
         # CR-20261106-OFFICIAL-SUPPLY-01 报价发布（默认关闭：关闭时不建线程、不发送）
         self._quotes_thread: threading.Thread | None = None
         self._quotes_stop: threading.Event | None = None
@@ -862,8 +865,12 @@ class Daemon:
             if running:
                 stopper()
                 if wanted():
-                    starter()
-                    applied.append(name + ":restarted")
+                    if self._subsystem_running(name):
+                        self._mark_subsystem_restart_pending(name)
+                        applied.append(name + ":restart_pending")
+                    else:
+                        starter()
+                        applied.append(name + ":restarted")
                 else:
                     applied.append(name + ":stopped")
             elif thread is not None and wanted():
@@ -871,6 +878,42 @@ class Daemon:
                 starter()
                 applied.append(name + ":restarted")
         return applied
+
+    def _mark_subsystem_restart_pending(self, name: str) -> None:
+        pending = getattr(self, "_pending_subsystem_restarts", None)
+        if pending is None:
+            pending = set()
+            self._pending_subsystem_restarts = pending
+        pending.add(name)
+
+    def _ensure_subsystem_restarts(self) -> None:
+        """旧线程退出后，按当前 fresh 配置补起 gateway reload 时待重启的子系统。"""
+        pending = getattr(self, "_pending_subsystem_restarts", None)
+        if not pending:
+            return
+        for name in list(pending):
+            if self._subsystem_running(name):
+                continue
+            pending.discard(name)
+            if name == "channel" and self._channel_wanted():
+                self._start_channel()
+            elif name == "model_sync" and model_sync_enabled(self.config):
+                self._start_model_sync()
+            elif name == "notifications" and notifications_enabled(self.config):
+                self._start_notifications()
+            elif name == "pricing_sync" and pricing_sync_enabled(self.config):
+                self._start_pricing_sync()
+            elif name == "quotes" and quotes_enabled(self.config):
+                self._start_quotes()
+
+    def _ensure_channel_running(self) -> bool:
+        """tick watchdog：通道该工作但线程已退出/从未起时自愈（凭据 401 竞态兜底）。"""
+        if not self._started or not self._channel_wanted():
+            return False
+        if self._subsystem_running("channel"):
+            return False
+        self._start_channel()
+        return True
 
     def _sync_reloaded_credentials(self, notes: list[str]) -> list[str]:
         """把磁盘上可能已被 CLI 改写的凭据同步到 daemon 内存（含常驻子系统）。"""
@@ -981,8 +1024,12 @@ class Daemon:
             # 否则会一直打旧网关（直到重启 daemon 或再切一次开关）。
             if self._subsystem_running("pricing_sync"):
                 self._stop_pricing_sync()
-                self._start_pricing_sync()
-                applied.append("pricing_sync:restarted")
+                if self._subsystem_running("pricing_sync"):
+                    self._mark_subsystem_restart_pending("pricing_sync")
+                    applied.append("pricing_sync:restart_pending")
+                else:
+                    self._start_pricing_sync()
+                    applied.append("pricing_sync:restarted")
             # channel / model_sync / notifications 同样各自持有旧地址的 NodeApi：
             # 必须重启（或用新地址重建），否则会一直打旧网关。
             applied.extend(self._restart_gateway_clients())
@@ -1121,6 +1168,10 @@ class Daemon:
             thread.join(timeout=facts.CHANNEL_STOP_JOIN_S)
         if thread is not None:
             event("channel.thread_joined", alive=thread.is_alive())
+            if thread.is_alive():
+                # join 超时：保留旧线程引用，阻止 _start_channel 起第二线程；
+                # 旧线程识别 stop_event 退出后由 tick watchdog 用当前配置重启。
+                return
         self._channel_thread = None
 
     def _channel_status(self) -> dict[str, Any]:
@@ -1205,6 +1256,8 @@ class Daemon:
             thread.join(timeout=facts.MODEL_SYNC_STOP_JOIN_S)
         if thread is not None:
             event("model_sync.thread_joined", alive=thread.is_alive())
+            if thread.is_alive():
+                return
         self._model_sync_thread = None
 
     def _model_sync_status(self) -> dict[str, Any]:
@@ -1265,6 +1318,8 @@ class Daemon:
             thread.join(timeout=facts.NOTIFICATIONS_STOP_JOIN_S)
         if thread is not None:
             event("notifications.thread_joined", alive=thread.is_alive())
+            if thread.is_alive():
+                return
         self._notifications_thread = None
 
     def _notifications_status(self) -> dict[str, Any]:
@@ -1384,6 +1439,8 @@ class Daemon:
             thread.join(timeout=facts.QUOTES_STOP_JOIN_S)
         if thread is not None:
             event("quotes.thread_joined", alive=thread.is_alive())
+            if thread.is_alive():
+                return
         self._quotes_thread = None
 
     # ─────────────────────────────────────────────────────── S3 建议价同步
@@ -1416,6 +1473,8 @@ class Daemon:
             thread.join(timeout=facts.PRICING_SYNC_STOP_JOIN_S)
         if thread is not None:
             event("pricing.sync.thread_joined", alive=thread.is_alive())
+            if thread.is_alive():
+                return
         self._pricing_sync_thread = None
 
     def _pricing_sync_status(self) -> dict[str, Any]:
@@ -1454,6 +1513,8 @@ class Daemon:
         if self._stop_event.is_set():
             return {"stopped": True}
         self._consume_reload_flag()                 # F14：SIGHUP 置位 → 主循环里加载
+        self._ensure_subsystem_restarts()            # gateway reload 旧线程退出后补起
+        self._ensure_channel_running()               # 通道线程意外退出/401 竞态自愈
         if self.api is None:
             self.api = self._api_factory(self.config.gateway_url,
                                          self.credentials.client_key())

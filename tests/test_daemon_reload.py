@@ -510,3 +510,65 @@ def test_reload_applies_subsystem_flag_changes_against_previous_config(
         assert daemon._model_sync_thread is None
     finally:
         daemon._stop_model_sync()
+
+
+def test_gateway_reload_stop_timeout_defers_restart_without_double_thread(
+        paths, store, credentials, clock, monkeypatch):
+    from djb_node import daemon as daemon_module
+
+    class BlockingChannel:
+        instances: list["BlockingChannel"] = []
+
+        def __init__(self, paths, config, credentials, **kwargs) -> None:
+            self.config = config
+            self.api = kwargs.get("api")
+            self.stop_event: threading.Event | None = None
+            self.release = threading.Event()
+            BlockingChannel.instances.append(self)
+
+        def snapshot(self) -> dict:
+            return {"state": "polling", "jobs_done": 0, "jobs_failed": 0,
+                    "last_job_id": None, "last_error": None}
+
+        def run(self, stop_event: threading.Event) -> None:
+            self.stop_event = stop_event
+            if len(BlockingChannel.instances) == 1:
+                self.release.wait(5)
+            else:
+                stop_event.wait(30)
+
+    monkeypatch.setattr(daemon_module, "ChannelClient", BlockingChannel)
+    monkeypatch.setattr(facts, "CHANNEL_STOP_JOIN_S", 0.02)
+    credentials.set_node("node-1", "ck_0123456789abcdef")
+    old_url = "http://old-gateway.invalid"
+    new_url = "http://new-gateway.invalid"
+    daemon = make_daemon(paths, store, credentials, clock,
+                         ClientConfig(gateway_url=old_url,
+                                      extra={facts.CHANNEL_FLAG: True}))
+    daemon._start_channel()
+    first = BlockingChannel.instances[0]
+    first_thread = daemon._channel_thread
+    assert first_thread is not None and first_thread.is_alive()
+    try:
+        save_config(paths, ClientConfig(gateway_url=new_url,
+                                        extra={facts.CHANNEL_FLAG: True}))
+        started = time.monotonic()
+        result = daemon.reload_config()
+        assert time.monotonic() - started < 0.5
+        assert "gateway_url" in result["applied"]
+        assert "channel:restart_pending" in result["applied"]
+        assert len(BlockingChannel.instances) == 1
+        assert daemon._channel_thread is first_thread
+        assert first_thread.is_alive()
+        first.release.set()
+        first_thread.join(2.0)
+        assert not first_thread.is_alive()
+        daemon._started = True
+        daemon._ensure_subsystem_restarts()
+        assert len(BlockingChannel.instances) == 2
+        assert daemon._channel.config.gateway_url == new_url
+        assert daemon._channel.api.base_url == new_url
+        assert daemon._channel_thread is not None and daemon._channel_thread.is_alive()
+    finally:
+        first.release.set()
+        daemon._stop_channel()
