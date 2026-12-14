@@ -462,6 +462,29 @@ def test_overview_table_lists_the_newest_receipts_first():
     assert stamps == sorted(stamps, reverse=True)
 
 
+def test_overview_table_keeps_unparsed_receipts_in_original_order_after_timed():
+    """解析不了时间的条目保持原相对顺序排最后，不能被 reverse=True 倒过来。"""
+    rows = receipts(
+        {"receipt_id": "bad-a", "state": "accepted", "created_at": "not-a-time"},
+        {"receipt_id": "old", "state": "accepted", "created_at": "2026-12-14T08:00:00Z"},
+        {"receipt_id": "bad-b", "state": "accepted", "created_at": ""},
+        {"receipt_id": "new", "state": "accepted", "created_at": "2026-12-14T10:00:00Z"},
+        {"receipt_id": "mid", "state": "accepted", "created_at": "2026-12-14T09:00:00Z"},
+    )
+    view = overview(patched(receipts=rows))
+    assert [row.cells[0] for row in view.table.rows] == [
+        "new", "mid", "old", "bad-a", "bad-b"]
+
+
+def test_overview_table_accepts_tuple_receipt_rows():
+    row = {"receipt_id": "only", "state": "accepted",
+           "created_at": "2026-12-14T10:00:00Z"}
+    rows = dict(receipts(row))
+    rows["rows"] = tuple(rows.get("rows") or ())
+    view = overview(patched(receipts=rows))
+    assert [r.cells[0] for r in view.table.rows] == ["only"]
+
+
 def test_overview_table_keeps_cloud_descending_receipts_newest_first():
     """云端按受理时间倒序返回；不能再 reversed() 成最旧在前。"""
     rows = receipts(

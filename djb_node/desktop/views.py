@@ -1409,18 +1409,27 @@ def _recent_receipt_rows(rows: Any, limit: int) -> list[Row]:
     """按时间倒序取最新 ``limit`` 条收据，再映射成表格行。
 
     云端接口按受理时间倒序返回，本机/demo 数据可能升序；不能无条件 ``reversed()``，
-    否则生产上会把最旧的几条当成「最近收据」。时间解析失败的条目保持原相对顺序排在后面。
+    否则生产上会把最旧的几条当成「最近收据」。时间解析失败（或时间戳不可用）的条目
+    保持原相对顺序排在后面，不会插到有时间的前面，也不会被倒序打乱。
     """
-    raw = [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
-    indexed = list(enumerate(raw))
-
-    def sort_key(item: tuple[int, Mapping[str, Any]]) -> tuple[bool, float, int]:
-        index, row = item
+    raw = ([row for row in rows if isinstance(row, Mapping)]
+           if isinstance(rows, (list, tuple)) else [])
+    timed: list[tuple[float, int, Mapping[str, Any]]] = []
+    untimed: list[Mapping[str, Any]] = []
+    for index, row in enumerate(raw):
         moment = _parse_ts(row.get("created_at") or row.get("issued_at") or row.get("ts"))
-        return (moment is not None, moment.timestamp() if moment is not None else 0.0, index)
-
-    indexed.sort(key=sort_key, reverse=True)
-    return _receipt_rows([row for _, row in indexed[:max(0, int(limit))]])
+        if moment is None:
+            untimed.append(row)
+            continue
+        try:
+            stamp = moment.timestamp()
+        except (OverflowError, OSError, ValueError):
+            untimed.append(row)
+            continue
+        timed.append((stamp, index, row))
+    timed.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    ordered = [row for _, _, row in timed] + untimed
+    return _receipt_rows(ordered[:max(0, int(limit))])
 
 
 def _bench(snapshot: Snapshot) -> View:
