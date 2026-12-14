@@ -162,6 +162,27 @@ def test_sidebar_copy_shortcut_really_copies_the_full_node_id(env: _Env) -> None
     assert all("已复制完整节点 ID" in text for text, ok in env.toasts if ok)
 
 
+def test_tab_order_reaches_sidebar_copy_and_group_toggles(env: _Env) -> None:
+    app = env.app
+    order = app._tab_order()                                   # noqa: SLF001
+    assert app._ident_copy in order                             # noqa: SLF001
+    for key in app._nav_section_chevrons:                       # noqa: SLF001
+        assert app._nav_section_chevrons[key] in order           # noqa: SLF001
+    assert app._nav_buttons["overview"] in order                # noqa: SLF001
+
+
+def test_narrow_tab_order_uses_visible_combo_not_hidden_sidebar(env: _Env) -> None:
+    app = env.app
+    env.root.minsize(1, 1)
+    env.root.geometry("700x800")
+    env.root.update()
+    app._apply_layout(700)                                      # noqa: SLF001
+    env.root.update()
+    order = app._tab_order()                                   # noqa: SLF001
+    assert app._nav_combo in order                              # noqa: SLF001
+    assert all(item not in order for item in app._nav_buttons.values())  # noqa: SLF001
+
+
 def test_selecting_a_row_makes_the_action_clickable_without_a_full_repaint(env: _Env) -> None:
     app, controller, root = env.app, env.controller, env.root
     app.show_view("yield")

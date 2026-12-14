@@ -640,7 +640,8 @@ def test_real_tk_tab_order_follows_visual_order():
             # 三个区：顶部一条 → 左侧栏（一整列）→ 内容区；区之间不许穿插
             header_end = app._px(app.HEADER_H)
             header = [w for w in order if w.winfo_rooty() - top <= header_end]
-            nav_set = set(app._nav_buttons.values())
+            # 侧栏不只 13 个导航项：还有「复制节点 ID」和 4 个分组折叠头（都在 Tab 链里）。
+            nav_set = set(app._collect_focusable(app._side))
             nav = [w for w in order if w in nav_set]
             content = [w for w in order if w not in header and w not in nav_set]
             assert header and nav and content

@@ -637,11 +637,15 @@ class DesktopApp:
             try:                                   # 行高跟着字号一起放大（30 → 38@125%）；口径同 ui_kit.table_rowheight
                 self._ttk.Style().configure(
                     "Kit.Treeview", rowheight=kit.table_rowheight(self._scale))
-                # 必须从**基常量**派生：原地写 self._px(NavItem.HEIGHT) 会让类属性
-                # 每开一个窗口就再乘一次 scale（34→35→36→…），同进程第二个窗口起布局漂移。
-                kit.NavItem.HEIGHT = self._px(kit.NAV_ITEM_HEIGHT)
             except Exception:                      # pragma: no cover - 主题缺样式
                 pass
+        try:
+            # 必须从**基常量**派生：原地写 self._px(NavItem.HEIGHT) 会让类属性
+            # 每开一个窗口就再乘一次 scale（34→35→36→…）。即使本窗 scale==1.0
+            # 也要重置，否则同进程前一个高 DPI 窗口的类属性会污染后续窗口。
+            kit.NavItem.HEIGHT = self._px(kit.NAV_ITEM_HEIGHT)
+        except Exception:                          # pragma: no cover - 主题缺样式
+            pass
         self._root.rowconfigure(1, weight=1)
         self._root.columnconfigure(1, weight=1)
         self._build_header()
@@ -876,9 +880,13 @@ class DesktopApp:
         self._nav_section_headers: dict[str, Any] = {}
         self._nav_section_bodies: dict[str, Any] = {}
         self._nav_section_chevrons: dict[str, Any] = {}
-        for index, (section, items, folded) in enumerate(
-                nav_plan(self._ia, self._collapsed_sections)):
-            self._render_nav_section(section, items, first=index == 0, collapsed=folded)
+        seen_group = False
+        for section, items, folded in nav_plan(self._ia, self._collapsed_sections):
+            is_pinned = bool(getattr(section, "pinned", False))
+            self._render_nav_section(section, items, first=(not seen_group and not is_pinned),
+                                     collapsed=folded)
+            if not is_pinned:
+                seen_group = True
         kit.Divider(side, color=dual.color("line")).pack(fill="x", padx=12)
         foot = tk.Frame(side, background=ground)
         foot.pack(fill="x", padx=16, pady=(8, 10))
@@ -967,6 +975,7 @@ class DesktopApp:
                            foreground=kit.nav_color("group_ink"), background=group_ground,
                            anchor="w", takefocus=1)
         chevron.pack(side="left", padx=(0, 5))
+        self._a11y_name(chevron, "折叠/展开分组：" + str(getattr(section, "title", "") or ""))
         self._nav_section_chevrons[section.key] = chevron
         # CL-P1-01（0.6.3）：标题**文字**也是点击区。此前只绑了 head/chevron，Tk 的
         # Label 不冒泡到父 Frame，客户点「共享」「收益」这些字完全没反应。整行可点的
@@ -978,12 +987,13 @@ class DesktopApp:
                                foreground=kit.nav_color("group_ink"), background=group_ground,
                                anchor="w", takefocus=1)
         title_label.pack(side="left")
+        self._a11y_name(title_label, "折叠/展开分组：" + str(getattr(section, "title", "") or ""))
         self._bind_nav_toggle(title_label, section.key)
         if str(getattr(section, "latin", "") or "").strip():
             latin = tk.Label(head, text=section.latin,
                              font=self._fonts.mono(kit.nav_type("group_latin"), bold=True),
                              foreground=kit.nav_color("group_latin"), background=group_ground,
-                             anchor="w", takefocus=1)
+                             anchor="w", takefocus=0)
             latin.pack(side="left", padx=(6, 0))
             self._bind_nav_toggle(latin, section.key)
         self._nav_section_headers[section.key] = head
@@ -2507,7 +2517,11 @@ class DesktopApp:
 
     def _sync_nav(self, key: str) -> None:
         for name, item in self._nav_buttons.items():
-            item.set_active(name == key)
+            active = name == key
+            item.set_active(active)
+            # 读屏名称里的「（当前页）」必须跟着视图切换更新，不能在构建时钉死。
+            label = str(getattr(item, "text", name) or name)
+            self._a11y_name(item, label + ("（当前页）" if active else ""))
         combo = getattr(self, "_nav_combo", None)
         if combo is not None:
             try:                                           # 窄窗下拉与侧栏保持同一状态
@@ -3672,7 +3686,8 @@ class DesktopApp:
                             pad=12, enabled=action.enabled,
                             disabled_reason=(action.reason or "当前条件下不可用（条件满足后会自动可点）"),
                             on_disabled=self._disabled_feedback)
-        self._action_buttons[action.key] = button
+        if action.key:
+            self._action_buttons[action.key] = button
         self._a11y_name(button, action.label if action.enabled
                         else action.label + "（不可用：" + (action.reason or "条件不满足") + "）")
         button.pack(side="left", padx=(0, 8))
@@ -4066,7 +4081,17 @@ class DesktopApp:
             if not self._is_focusable(widget):
                 continue
             try:
-                if not widget.winfo_ismapped():
+                # 用布局管理器判断可见性：窗口尚未映射（自动化/会话 0）时
+                # ``winfo_ismapped`` 会把整棵正常布局的控件误判成不可见；而
+                # ``pack_forget`` / ``grid_remove`` 会清空 ``winfo_manager``。
+                node: Any = widget
+                in_layout = True
+                while node is not None and node is not self._root:
+                    if not node.winfo_manager():
+                        in_layout = False
+                        break
+                    node = node.master
+                if not in_layout:
                     continue
                 found.append((widget.winfo_rooty(), widget.winfo_rootx(), widget))
             except Exception:                            # pragma: no cover
@@ -4078,16 +4103,21 @@ class DesktopApp:
 
         为什么自己算一次：Tk 默认按**创建顺序**遍历，而顶部那排按钮是右对齐打包的
         （创建顺序 = 刷新/主题/日志/调整贡献 = 从右往左），客户按 Tab 会先从右端跳。
+
+        侧栏必须整棵收集：除 13 个导航项外，还有「复制完整节点 ID」与 4 个分组
+        折叠头（它们都显式 ``takefocus=1``）。窄窗下侧栏被 ``grid_remove``，
+        收集器按布局管理器过滤掉隐藏项，并接上页头里的唯一导航下拉。
         """
         header = self._collect_focusable(getattr(self, "_header_right", None)) \
             if getattr(self, "_header_right", None) is not None else []
-        nav = [self._nav_buttons[key] for key in self._ia_order
-               if key in getattr(self, "_nav_buttons", {}) and self._is_focusable(
-                   self._nav_buttons[key])]
+        nav = self._collect_focusable(getattr(self, "_side", None)) \
+            if getattr(self, "_side", None) is not None else []
+        page_actions = self._collect_focusable(getattr(self, "_page_actions", None)) \
+            if getattr(self, "_page_actions", None) is not None else []
         content = self._collect_focusable(getattr(self, "_content", None)) \
             if getattr(self, "_content", None) is not None else []
         ordered: list[Any] = []
-        for widget in (*(header or ()), *(nav or ()), *(content or ())):
+        for widget in (*(header or ()), *(nav or ()), *(page_actions or ()), *(content or ())):
             if widget not in ordered:
                 ordered.append(widget)
         return ordered
@@ -5518,7 +5548,7 @@ def _default_home() -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="djb desktop", description="TokenBank · 桌面控制台（12 视图）")
+    parser = argparse.ArgumentParser(prog="djb desktop", description="TokenBank · 桌面控制台（13 视图）")
     parser.add_argument("--home", help="本机数据目录（默认 $DJB_HOME 或 ~/.djb）")
     parser.add_argument("--view", default="overview", choices=VIEW_KEYS,
                         help="启动时打开的视图")

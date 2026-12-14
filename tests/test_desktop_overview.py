@@ -354,7 +354,8 @@ def test_shared_status_card_maps_yield_binding_address_and_verification():
     assert rows["接单"] == ("✓ 运行中", "mint")
     assert rows["绑定"] == ("✓ 已绑定", "mint")
     assert rows["收款地址"] == ("已设置", "mint")
-    assert rows["今日验证"] == ("21 / 23 通过", "default")
+    # 演示收据没有本机副本：云端「已受理」不等于本机校验通过
+    assert rows["今日验证"] == ("0 / 23 通过", "muted")
     assert "GPU 62%" in rows["资源"][0]
     assert "显存 9.6/12 GB" in rows["资源"][0]
 
@@ -382,9 +383,13 @@ def test_shared_status_card_when_unbound_or_unavailable():
 
 
 def test_shared_status_verification_requires_receipts_and_never_fakes_percent():
-    rows = receipts({"receipt_id": "a", "state": "accepted"},
-                    {"receipt_id": "b", "state": "running"})
+    rows = receipts({"receipt_id": "a", "state": "accepted", "local_check": "match"},
+                    {"receipt_id": "b", "state": "running", "local_check": "no_local"})
     assert rail_rows(overview(patched(receipts=rows)).rail[0])["今日验证"][0] == "1 / 2 通过"
+    accepted_only = receipts({"receipt_id": "a", "state": "accepted"},
+                             {"receipt_id": "b", "state": "verified"})
+    assert rail_rows(overview(patched(receipts=accepted_only)).rail[0])["今日验证"] == (
+        "0 / 2 通过", "muted")
     assert rail_rows(overview(patched(receipts=receipts())).rail[0])["今日验证"][0] == "—"
     down = rail_rows(overview(patched(receipts=ds.Unavailable("测试：未接线"))).rail[0])
     assert down["今日验证"][0] == "—"
@@ -455,6 +460,18 @@ def test_overview_table_lists_the_newest_receipts_first():
     stamps = [row.cells[1] for row in rows]
     assert 0 < len(stamps) <= 5
     assert stamps == sorted(stamps, reverse=True)
+
+
+def test_overview_table_keeps_cloud_descending_receipts_newest_first():
+    """云端按受理时间倒序返回；不能再 reversed() 成最旧在前。"""
+    rows = receipts(
+        {"receipt_id": "new", "state": "accepted", "created_at": "2026-12-14T10:00:00Z"},
+        {"receipt_id": "mid", "state": "accepted", "created_at": "2026-12-14T09:00:00Z"},
+        {"receipt_id": "old", "state": "accepted", "created_at": "2026-12-14T08:00:00Z"},
+    )
+    view = overview(patched(receipts=rows))
+    assert [row.cells[0] for row in view.table.rows] == ["new", "mid", "old"]
+    assert view.cards[2].meta.splitlines()[0].startswith("new · ")
 
 
 def test_recorded_receipts_read_as_in_flight_not_unknown():

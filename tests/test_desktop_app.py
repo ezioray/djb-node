@@ -521,6 +521,28 @@ def test_nav_item_height_does_not_drift_across_windows(tmp_path, monkeypatch, ui
     assert len(set(mapped)) == 1, "侧栏滚动条状态随窗口数变化：" + repr(mapped)
 
 
+def test_nav_item_height_resets_after_high_dpi_window(tmp_path, monkeypatch):
+    """高 DPI 窗口之后开 100% 窗口：类属性必须从基常量重算，不能被前一窗污染。"""
+    from djb_node.desktop import ui_kit as kit
+
+    monkeypatch.setenv("DJB_UI_SCALE", "1.25")
+    app_hi, root_hi = _window_app(tmp_path, 1440)
+    try:
+        assert abs(float(app_hi._scale) - 1.25) < 0.001
+        assert int(app_hi._nav_buttons[VIEW_KEYS[0]].winfo_reqheight()) == int(
+            round(kit.NAV_ITEM_HEIGHT * 1.25))
+    finally:
+        root_hi.destroy()
+
+    monkeypatch.delenv("DJB_UI_SCALE", raising=False)
+    app_lo, root_lo = _window_app(tmp_path, 1440)
+    try:
+        expected = int(round(kit.NAV_ITEM_HEIGHT * float(app_lo._scale)))
+        assert int(app_lo._nav_buttons[VIEW_KEYS[0]].winfo_reqheight()) == expected
+    finally:
+        root_lo.destroy()
+
+
 def test_content_width_follows_canvas_across_views_and_resizes(tmp_path):
     """B4：换视图 / 改窗口宽之后，内容宽 == 画布宽（右侧不再被裁）。"""
     app, root = _window_app(tmp_path, 1440)

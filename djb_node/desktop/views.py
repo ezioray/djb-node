@@ -951,12 +951,11 @@ def _overview_today_tokens(snapshot: Snapshot) -> str:
 
 def _overview_today_earnings(snapshot: Snapshot) -> tuple[str, str]:
     """今日收益 ← ``earnings.today`` / ``status.today_earnings``（不在前端另算金额）。"""
-    earnings = _section(snapshot, "earnings")
+    earnings = _section(snapshot, "earnings") if snapshot.ok("earnings") else {}
     status = _section(snapshot, "status")
-    value = earnings.get("today")
-    if value is None:
-        value = status.get("today_earnings")
-    text = _num(value)
+    text = _num(earnings.get("today"))
+    if text == "—":
+        text = _num(status.get("today_earnings"))
     unit = str(earnings.get("currency") or "USDT") if text != "—" else ""
     return text, unit
 
@@ -991,12 +990,12 @@ def _overview_upstreams(snapshot: Snapshot) -> tuple[str, str, list[Any] | None]
     upstreams = plan.get("upstreams")
     if not isinstance(upstreams, list):
         return "—", "—", None
+    if any(not isinstance(item, Mapping) for item in upstreams):
+        # 有畸形项时不拿残缺列表冒充「N 个上游」；合法项仍可用于展示生效方式。
+        return "—", "—", [item for item in upstreams if isinstance(item, Mapping)]
     counts: list[int] = []
     complete = True
     for item in upstreams:
-        if not isinstance(item, Mapping):
-            complete = False
-            continue
         count = item.get("model_count")
         if isinstance(count, int) and not isinstance(count, bool):
             counts.append(count)
@@ -1069,19 +1068,22 @@ def _overview_accept_text(snapshot: Snapshot, bound: bool | None) -> tuple[str, 
 
 
 def _overview_verify(snapshot: Snapshot) -> tuple[str, str]:
-    """今日验证 ← ``receipts.rows`` 的验证通过数 / 总数；读不到给「—」."""
+    """今日验证 ← ``receipts.rows`` 的**本机校验通过**数 / 总数；读不到给「—」.
+
+    只认收据页同一个 ``local_check == "match"`` 口径：云端 ``accepted`` 只是
+    「云端已受理」，不能在本机校验列写「未校验」时却在总览冒称「通过」。
+    """
     if not snapshot.ok("receipts"):
         return "—", "muted"
     receipts = _section(snapshot, "receipts")
     rows = [row for row in (receipts.get("rows") or ()) if isinstance(row, Mapping)]
     verified = sum(1 for row in rows
-                   if str(row.get("state") or row.get("status") or "")
-                   in ("verified", "accepted"))
+                   if str(row.get("local_check") or "") == "match")
     total = len(rows)
     if not total:
         return "—", "muted"
     text = f"{verified} / {total} 通过"
-    return text, ("mint" if verified == total else "default")
+    return text, ("mint" if verified == total else "muted" if verified == 0 else "default")
 
 
 def _overview_resource(snapshot: Snapshot) -> str:
@@ -1280,8 +1282,8 @@ def _overview(snapshot: Snapshot) -> View:
     receipt_rows = _receipt_rows(receipts.get("rows"))
     count_text = ((str(len(receipt_rows)) + " 张") if snapshot.ok("receipts") else "—")
     # 「最近收据」按时间倒序取最新几条（列表语义；不改任何字段与口径）
-    recent = list(reversed(receipt_rows))[:5]
-    recent3 = list(reversed(receipt_rows))[:3]
+    recent = _recent_receipt_rows(receipts.get("rows"), 5)
+    recent3 = recent[:3]
     if snapshot.ok("receipts") and recent3:
         recent_meta = "\n".join(
             row.cells[0] + " · " + row.cells[2] + " · " + row.cells[3] for row in recent3)
@@ -1401,6 +1403,24 @@ def _receipt_rows(rows: Any) -> list[Row]:
                                   _LOCAL_CHECK_SHORT.get(
                                       str(row.get("local_check") or ""), check_text))))
     return result
+
+
+def _recent_receipt_rows(rows: Any, limit: int) -> list[Row]:
+    """按时间倒序取最新 ``limit`` 条收据，再映射成表格行。
+
+    云端接口按受理时间倒序返回，本机/demo 数据可能升序；不能无条件 ``reversed()``，
+    否则生产上会把最旧的几条当成「最近收据」。时间解析失败的条目保持原相对顺序排在后面。
+    """
+    raw = [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
+    indexed = list(enumerate(raw))
+
+    def sort_key(item: tuple[int, Mapping[str, Any]]) -> tuple[bool, float, int]:
+        index, row = item
+        moment = _parse_ts(row.get("created_at") or row.get("issued_at") or row.get("ts"))
+        return (moment is not None, moment.timestamp() if moment is not None else 0.0, index)
+
+    indexed.sort(key=sort_key, reverse=True)
+    return _receipt_rows([row for _, row in indexed[:max(0, int(limit))]])
 
 
 def _bench(snapshot: Snapshot) -> View:
