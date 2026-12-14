@@ -1,4 +1,4 @@
-# DJB 联脑 · 客户端变更日志（djb-node）
+# TokenBank · 客户端变更日志（djb-node）
 
 > 产品版本记录在这里（`__version__` / `pyproject.toml [project].version` / Helm `appVersion` 三处同源，
 > 测试 `tests/test_machine_room.py` 会断言它们一致）。

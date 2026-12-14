@@ -6,7 +6,7 @@
 apiVersion: v2
 name: djb-node
 description: |
-  DJB 联脑 · 机房版节点客户端（M15 client-runtime）。无 GUI、无入站端口、非 root、
+  TokenBank · 机房版节点客户端（M15 client-runtime）。无 GUI、无入站端口、非 root、
   只读根文件系统；状态落持久卷；凭据只引用已存在的 Secret。
 type: application
 # Chart 版本：模板/默认值变化时递增（SemVer）

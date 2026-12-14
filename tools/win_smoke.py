@@ -47,7 +47,7 @@ from pathlib import Path
 
 IS_WINDOWS = sys.platform == "win32"
 RESULT: list[dict] = []
-TITLE = "DJB 联脑 · 桌面控制台"
+TITLE = "TokenBank · 桌面控制台"
 BAD_TITLE = "这个标题故意不存在 · self-test"
 
 

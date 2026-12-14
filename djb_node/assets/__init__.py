@@ -14,8 +14,8 @@
 ======================  ======  ====================================
 文件                     尺寸    用途
 ======================  ======  ====================================
-``tokenbank-dark-16-16.png``   16  托盘/标题栏微标（单 T 简化版）
-``tokenbank-dark-16-24.png``   24  托盘微标 24（高分屏）
+``tokenbank-dark-16-16.png``   16  托盘/标题栏微标（TB 微标）
+``tokenbank-dark-16-24.png``   24  托盘微标 24（TB 微标，高分屏）
 ``tokenbank-dark-simple-32.png`` 32  简短版 32
 ``tokenbank-dark-simple-48.png`` 48  简短版 48
 ``tokenbank-dark-full-256.png``  256 窗口图标（完整版）
@@ -31,8 +31,8 @@ __all__ = ["ASSETS", "TRAY_ICON", "TRAY_ICON_2X", "WINDOW_ICON", "PACKAGE_ICON",
 
 #: 包内资源名（``importlib.resources`` 的相对路径）
 ASSETS: dict[str, str] = {
-    "tray": "tokenbank-dark-16-16.png",          # 16px 微标（单 T）
-    "tray_2x": "tokenbank-dark-16-24.png",       # 24px 微标
+    "tray": "tokenbank-dark-16-16.png",          # 16px 微标（TB 微标）
+    "tray_2x": "tokenbank-dark-16-24.png",       # 24px 微标（TB 微标）
     "small": "tokenbank-dark-simple-32.png",     # 32px 简短版
     "medium": "tokenbank-dark-simple-48.png",    # 48px 简短版
     "window": "tokenbank-dark-full-256.png",     # 窗口图标（完整版 256）

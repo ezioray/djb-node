@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # syntax=docker/dockerfile:1
 # ─────────────────────────────────────────────────────────────────────────────
-# DJB 联脑 · C5 机房版节点镜像（repos/djb-node 的 djb_node 包）
+# TokenBank · C5 机房版节点镜像（repos/djb-node 的 djb_node 包）
 #
 # 设计约束（与 deploy/machine-room/README.md 第 1 节逐条对应）：
 #   * 非 root：UID/GID 10001；只读根文件系统下可运行，可写点只有 /data、/config、/tmp；

@@ -72,7 +72,7 @@ __all__ = [
 #: 周期刷新间隔（毫秒）
 DEFAULT_INTERVAL_MS = 5000
 #: 窗口 / 菜单栏标题前缀
-DEFAULT_TITLE = "TokenBank 联脑"
+DEFAULT_TITLE = "TokenBank"
 #: 只读 CLI 子进程超时（秒）：cli 内部 status 调用 5s，留出解释器启动余量
 CLI_TIMEOUT_S = 8.0
 #: 正常退出
@@ -767,7 +767,7 @@ def _positive_int(value: str) -> int:
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="djb-tray",
-        description="TokenBank 联脑托盘壳（Windows / macOS）：只发动作建议，不执行命令")
+        description="TokenBank 托盘壳（Windows / macOS）：只发动作建议，不执行命令")
     parser.add_argument("--interval-ms", type=_positive_int, default=DEFAULT_INTERVAL_MS,
                         help="刷新间隔（毫秒，默认 " + str(DEFAULT_INTERVAL_MS) + "）")
     parser.add_argument("--title", default=DEFAULT_TITLE, help="窗口 / 菜单栏标题前缀")

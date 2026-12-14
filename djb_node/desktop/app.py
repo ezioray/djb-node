@@ -294,7 +294,7 @@ class DesktopApp:
     PAGE_FADE_MS = 33
 
     def __init__(self, controller: DesktopController, *, root: Any = None,
-                 tk: Any = None, title: str = "TokenBank 联脑 · 桌面控制台",
+                 tk: Any = None, title: str = "TokenBank · 桌面控制台",
                  bus: Any | None = None, on_quit: Any = None,
                  prefs_home: Any = None) -> None:
         # DPI：必须在 Tk() 之前开感知（PMv2 → per-monitor → system 三级回退，幂等）
@@ -729,7 +729,7 @@ class DesktopApp:
                 outline=dual.chart("mint_bright"))
             logo.create_text(self._px(12), self._px(12), text="TB", fill=dual.color("ink"),
                              font=fonts.sans(kit.px("micro"), bold=True))
-        tk.Label(brand, text="TokenBank 联脑", font=fonts.sans(kit.px("h2"), bold=True),
+        tk.Label(brand, text="TokenBank", font=fonts.sans(kit.px("h2"), bold=True),
                  foreground=dual.color("ink"), background=dual.color("surface")).pack(
                      side="left", padx=(8, 0))
         self._brand_sub = tk.Label(brand, text="· 节点工作台",
@@ -5437,7 +5437,7 @@ def _default_home() -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="djb desktop", description="TokenBank 联脑桌面控制台（12 视图）")
+    parser = argparse.ArgumentParser(prog="djb desktop", description="TokenBank · 桌面控制台（12 视图）")
     parser.add_argument("--home", help="本机数据目录（默认 $DJB_HOME 或 ~/.djb）")
     parser.add_argument("--view", default="overview", choices=VIEW_KEYS,
                         help="启动时打开的视图")

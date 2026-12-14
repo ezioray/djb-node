@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""D16（owner 2026-11-24）：客户端品牌位全部替换为 TokenBank，**标识类不动**。
+"""品牌统一（D16 → owner 2026-12-14 更严口径）：客户端用户可见品牌位全部 ``TokenBank``。
 
 两条边界互相牵制，缺一条就会跑偏：
 
 * **品牌位**（窗口标题 / 托盘 / 对话框标题 / macOS 关于菜单 / 通知 app_name /
-  界面文案 / 诊断包说明 / CLI 帮助）→ ``TokenBank``；
+  界面文案 / 诊断包说明 / CLI 帮助）→ ``TokenBank``，**不再出现旧中文品牌名**；
 * **标识**（目录名 ``DJB``、``DJB_*`` 环境变量、``djb-node`` 服务名、``DJB-*`` 协议头、
   Tk 字体族名 ``DJB.Body``、包名 ``djb_node``、日志文件名）→ **一个都不许动**，动了就是兼容性事故。
 
-第二类（服务 display_name / 服务安装计划标题）owner 口径可解释为「服务名」也可解释为「品牌位」，
-本轮**保持原样**并登记在票面等 lead 裁决，因此这里把它们列进允许残留清单（``BRAND_PENDING``）。
+2026-12-14 交接票收紧：服务 ``display_name`` / 安装计划标题也归品牌位，旧口径的
+``BRAND_PENDING`` 清单已清空（扫描覆盖整个 ``djb_node`` 包，含注释与 docstring）。
 """
 from __future__ import annotations
 
@@ -27,30 +27,48 @@ from djb_node.tray import app as tray_app
 
 PACKAGE = pathlib.Path(desktop_app.__file__).resolve().parents[1]
 
-#: 允许暂时保留 ``DJB`` 品牌字样的文件（第二类，等 lead 裁决；裁决后删掉对应行即可收紧）
-BRAND_PENDING = {
-    "__init__.py",            # 模块 docstring（内部文档，不显示给客户）
-}
+#: 禁止出现的旧中文品牌名（拆开拼，免得测试文件自己成为扫描命中）
+FORBIDDEN = "联" + "脑"
+
+#: 旧口径允许残留的文件清单：已清空（2026-12-14）
+BRAND_PENDING: set[str] = set()
 
 
 def _brand_hits() -> list[tuple[str, int, str]]:
-    """扫出代码里对外露出的 ``DJB 联脑`` / ``DJB / ``（注释与 docstring 不算品牌位）。"""
+    """扫出 ``djb_node`` 包里旧中文品牌名的命中行（注释/docstring 也算）。"""
     hits: list[tuple[str, int, str]] = []
     for path in sorted(PACKAGE.rglob("*.py")):
         if path.name in BRAND_PENDING:
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            stripped = line.strip()
-            if stripped.startswith("#") or stripped.startswith('"""') or stripped.startswith("*"):
-                continue
-            if "DJB 联脑" in line or "DJB / " in line:
-                hits.append((str(path.relative_to(PACKAGE)), number, stripped[:90]))
+            if FORBIDDEN in line:
+                hits.append((str(path.relative_to(PACKAGE)), number, line.strip()[:90]))
     return hits
 
 
-def test_no_user_visible_djb_brand_left_in_code():
-    """除第二类待裁决文件外，代码里不许再有对外露出的 ``DJB 联脑`` / ``DJB / ``。"""
+def test_no_old_chinese_brand_left_in_code():
+    """``djb_node`` 包内（含注释/docstring）不许再出现旧中文品牌名。"""
     assert _brand_hits() == []
+
+
+def test_repo_brand_scan_files_are_clean():
+    """交接票 DoD 的扫描面：djb_node / tests / pyproject / README / ci / profiles / deploy / tools。"""
+    root = PACKAGE.parent
+    targets = [PACKAGE, root / "tests", root / "pyproject.toml", root / "README-CLIENT.md",
+               root / "ci", root / "profiles", root / "deploy", root / "tools"]
+    bad: list[str] = []
+    for target in targets:
+        paths = [target] if target.is_file() else sorted(target.rglob("*"))
+        for path in paths:
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if FORBIDDEN in text:
+                bad.append(str(path.relative_to(root)))
+    assert bad == []
 
 
 def test_identifiers_are_untouched():
@@ -70,41 +88,41 @@ def test_identifiers_are_untouched():
 
 
 def test_window_and_tray_titles_use_tokenbank():
-    assert tray_app.DEFAULT_TITLE == "TokenBank 联脑"
+    assert tray_app.DEFAULT_TITLE == "TokenBank"
     signature = inspect.signature(desktop_app.DesktopApp.__init__)
-    assert signature.parameters["title"].default == "TokenBank 联脑 · 桌面控制台"
+    assert signature.parameters["title"].default == "TokenBank · 桌面控制台"
 
 
 def test_about_menu_and_notification_app_name_use_tokenbank():
     """macOS「关于 …」菜单与通知 app_name 的默认值走同一处（``platform_ui``）。"""
     source = pathlib.Path(platform_ui.__file__).read_text(encoding="utf-8")
-    assert 'actions.get("app_name") or "TokenBank 联脑"' in source
+    assert 'actions.get("app_name") or "TokenBank"' in source
     assert "关于 " + "DJB" not in source
 
 
 def test_service_display_name_is_branded_but_service_name_is_not():
-    """D16：显示名是品牌位（services.msc / systemd Description），服务名是标识。"""
+    """显示名是品牌位（services.msc / systemd Description），服务名是标识。"""
     spec = platform_service.ServiceSpec(name="djb-node", argv=("/usr/bin/python3", "-m"))
-    assert spec.display_name == "TokenBank 联脑 节点客户端"
-    assert spec.description.startswith("TokenBank 联脑共享节点客户端")
+    assert spec.display_name == "TokenBank 节点客户端"
+    assert spec.description.startswith("TokenBank 共享节点客户端")
     assert spec.name == "djb-node"                                # 服务 key 不动
     unit = platform_service.render_systemd_unit(spec)
-    assert "Description=TokenBank 联脑共享节点客户端" in unit
+    assert "Description=TokenBank 共享节点客户端" in unit
     assert "djb-node" in platform_service.systemd_unit_name(spec)
     # 纯文本安装计划标题也是用户可见品牌位（release-manager 会原样贴进交接单）
     plan = service_plan_module.ServicePlan(
         platform="linux", install_cmds=("true",), uninstall_cmds=("true",),
         verify_cmds=("true",))
-    assert plan.render_text().splitlines()[0].startswith("TokenBank 联脑 · ")
+    assert plan.render_text().splitlines()[0].startswith("TokenBank · ")
 
 
 def test_views_copy_and_diagnose_bundle_use_tokenbank():
     assert "TokenBank 下行" in pathlib.Path(views.__file__).read_text(encoding="utf-8")
-    assert diagnose.BUNDLE_README.splitlines()[0].startswith("TokenBank 联脑 · 诊断包")
+    assert diagnose.BUNDLE_README.splitlines()[0].startswith("TokenBank · 诊断包")
 
 
 def test_onboarding_and_upstream_copy_use_tokenbank():
     for module in ("onboarding.py", "upstream.py"):
         source = (PACKAGE / module).read_text(encoding="utf-8")
-        assert "TokenBank 联脑" in source, module
-        assert "DJB 联脑" not in source, module
+        assert "TokenBank" in source, module
+        assert FORBIDDEN not in source, module

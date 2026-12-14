@@ -29,7 +29,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$PKG" ]; then
-  PKG=$(ls -1 /vol2/@appdata/deepseek.harness/home/DJB联脑/ops/rc/artifacts/downloads/djb-node-*-linux-x64-src.tar.gz 2>/dev/null | tail -1)
+  WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  PKG=$(ls -1 "$WS/../../../ops/rc/artifacts/downloads"/djb-node-*-linux-x64-src.tar.gz 2>/dev/null | tail -1)
 fi
 [ -f "$PKG" ] || { echo "缺少 --pkg（源码包 tar.gz）" >&2; exit 2; }
 

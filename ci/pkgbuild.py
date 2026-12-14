@@ -277,7 +277,7 @@ def build_plan(kind: str, out_dir: Path, *, version: str, sha: str, now: str,
 
 def version_txt(plan: Plan, *, method: str) -> str:
     lines = [
-        "product          : djb-node (DJB 联脑 node client)",
+        "product          : djb-node (TokenBank node client)",
         "version          : " + plan.version,
         "edition          : " + plan.edition,
         "channel          : " + plan.channel,
@@ -303,7 +303,7 @@ def init_command(plan: Plan, *, gateway: str = "$DJB_DEFAULT_GATEWAY",
 
 
 def readme_install(plan: Plan) -> str:
-    return """DJB 联脑 · 节点客户端（{platform}）— {edition} edition / TEST BUILD（未签名）
+    return """TokenBank · 节点客户端（{platform}）— {edition} edition / TEST BUILD（未签名）
 ====================================================================
 
 版本    : {version}

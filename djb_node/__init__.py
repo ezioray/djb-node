@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""DJB 联脑 · M15 client-runtime（Linux CLI + daemon，S1）。
+"""TokenBank · M15 client-runtime（Linux CLI + daemon，S1）。
 
 模块边界（product/v4/modules/M15-client-runtime.md）：
 

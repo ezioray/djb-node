@@ -1,4 +1,4 @@
-# DJB 联脑 · 节点客户端（M15 client-runtime，S1 + S2 P1 / Linux CLI + daemon）
+# TokenBank · 节点客户端（M15 client-runtime，S1 + S2 P1 / Linux CLI + daemon）
 
 本仓库的 openapi.yaml 是协议契约；本文件只描述客户端（repos/djb-node 的 djb_node/ 包）。
 S1 范围：Linux CLI + daemon、本机回环镜像端点、M02 注册/心跳/策略/上游、M05 双签收据上报、

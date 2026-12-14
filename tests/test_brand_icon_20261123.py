@@ -5,13 +5,15 @@
 
 三条硬约束（任何一条破了都算回归）：
 
-1. **资源不缩放**：16/24 用微标（单 T），32/48 用简短版，256 用完整版，``.ico`` 里
-   16/24/32/48/256 五个尺寸齐全 —— 代码里不许出现 ``subsample``/``zoom``；
+1. **资源不缩放**：16/24 用 TB 微标（full），32/48 用 TB 简化版（simple），256 用 TB 完整版，
+   ``.ico`` 里 16/24/32/48/256 五个尺寸齐全 —— 代码里不许出现 ``subsample``/``zoom``；
 2. **不许因为图标启动失败**：资源缺失/损坏 → 返回 ``None`` → 回落原色块，窗口照常画；
-3. **托盘 16px 要认得出来**：16px 用的是微标（不是 256 缩小），见 owner 的 16px 验收图。
+3. **2026-12-14 TB 口径**：16/24 也是 TB 双字母（不再是旧单 T），``.ico`` 五帧必须与
+   包内 TB PNG 逐字节一致（重新打包时不许混回旧帧）。
 """
 from __future__ import annotations
 
+import hashlib
 import struct
 
 import pytest
@@ -34,8 +36,8 @@ def test_every_declared_asset_exists_and_is_a_png_or_ico():
 
 
 @pytest.mark.parametrize("name,width,height", [
-    ("tokenbank-dark-16-16.png", 16, 16),        # 托盘微标（单 T）
-    ("tokenbank-dark-16-24.png", 24, 24),
+    ("tokenbank-dark-16-16.png", 16, 16),        # 托盘微标（TB 微标）
+    ("tokenbank-dark-16-24.png", 24, 24),        # TB 微标 24
     ("tokenbank-dark-simple-32.png", 32, 32),
     ("tokenbank-dark-simple-48.png", 48, 48),
     ("tokenbank-dark-full-256.png", 256, 256),   # 窗口图标
@@ -57,6 +59,40 @@ def test_package_icon_has_all_five_sizes():
         width = data[offset] or 256
         sizes.append(width)
     assert sizes == [16, 24, 32, 48, 256], "打包图标的尺寸档被改过：" + repr(sizes)
+
+
+def _ico_frames(data: bytes) -> list[tuple[int, bytes]]:
+    count = struct.unpack("<H", data[4:6])[0]
+    frames = []
+    for index in range(count):
+        offset = 6 + index * 16
+        width = data[offset] or 256
+        length, start = struct.unpack("<II", data[offset + 8:offset + 16])
+        frames.append((width, data[start:start + length]))
+    return frames
+
+
+def test_package_icon_frames_are_the_tb_png_sources():
+    """``.ico`` 每一帧都必须与包内 TB 源图逐字节一致（禁止沿用旧单 T 帧）。"""
+    data = brand.resource_bytes(brand.PACKAGE_ICON)
+    assert data
+    frames = dict(_ico_frames(data))
+    mapping = {16: "tokenbank-dark-16-16.png", 24: "tokenbank-dark-16-24.png",
+               32: "tokenbank-dark-simple-32.png", 48: "tokenbank-dark-simple-48.png",
+               256: "tokenbank-dark-full-256.png"}
+    for width, png in mapping.items():
+        assert frames[width] == brand.resource_bytes(png), f".ico {width}px 帧不是 TB 源图"
+
+
+def test_16_and_24_assets_are_not_the_old_single_t_marks():
+    """旧单 T 的 16/24 资源 sha 不得再出现在包内。"""
+    old_single_t = {
+        "tokenbank-dark-16-16.png": "1ec858ed90b58e0a12d21dc7ac18059d7b5281f80fdaae1c7e9d16e2e754cbce",
+        "tokenbank-dark-16-24.png": "7b627cf6751dff05dacb2fe9f656d47ad0af4eaad98954a0ab0fdecf136370d6",
+    }
+    for name, old_sha in old_single_t.items():
+        got = hashlib.sha256(brand.resource_bytes(name)).hexdigest()
+        assert got != old_sha, name + " 还是旧单 T"
 
 
 # ── 2. 读不到就返回 None（绝不抛）

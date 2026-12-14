@@ -11,7 +11,7 @@
 #   * 凭据：只在 $DJB_HOME/credentials（0600），unit 里不出现任何密钥/域名
 # ─────────────────────────────────────────────────────────────────────────────
 [Unit]
-Description=DJB 联脑 官方特供版节点（供方：报价发布）
+Description=TokenBank 官方特供版节点（供方：报价发布）
 Documentation=https://tkbank.ai
 After=network-online.target
 Wants=network-online.target

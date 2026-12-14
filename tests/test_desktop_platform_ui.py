@@ -595,7 +595,7 @@ def test_real_tk_install_macos_menu_pipeline():
     try:
         events: list[str] = []
         first = platform_ui.install_macos_menu(root, {
-            "app_name": "DJB 联脑",
+            "app_name": "TokenBank",
             "about": lambda: events.append("about"),
             "quit": lambda: events.append("quit"),
             "preferences": lambda: events.append("prefs"),

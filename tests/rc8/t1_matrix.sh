@@ -14,7 +14,7 @@
 set -u
 
 WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-PKG_DIR=/vol2/@appdata/deepseek.harness/home/DJB联脑/ops/rc/artifacts/downloads
+PKG_DIR="${DJB_PKG_DIR:-$(cd "$WS/../../../ops/rc/artifacts/downloads" 2>/dev/null && pwd)}"
 DISTROS="ubuntu:22.04 ubuntu:24.04 debian:12 rockylinux:9"
 KINDS="consumer machine-room official-supply"
 LANE=l0
