@@ -76,10 +76,11 @@ class FakeApi:
         self.stop_after: int | None = None
 
     def poll_channel(self, wait_s: int = facts.CHANNEL_POLL_WAIT_S):
-        self.poll_calls.append(wait_s)
         if (self.stop_event is not None and self.stop_after is not None
                 and len(self.poll_calls) >= self.stop_after):
             self.stop_event.set()
+            return None
+        self.poll_calls.append(wait_s)
         if not self.polls:
             return None
         item = self.polls.pop(0)
@@ -207,6 +208,103 @@ def test_poll_403_stops_channel(paths, credentials, events):
     assert len(api.poll_calls) == 1
     failed = [item for item in events if item["event"] == "channel.auth_failed"]
     assert failed and failed[0]["code"] == 40305
+
+
+def test_poll_401_retries_with_rotated_api_key(paths, credentials, events):
+    class RotatingApi:
+        client_key = "ck_old_0123456789abcdef"
+
+        def __init__(self) -> None:
+            self.poll_calls: list[str] = []
+            self.submits: list[dict] = []
+            self.stop_event: threading.Event | None = None
+
+        def poll_channel(self, wait_s: int = facts.CHANNEL_POLL_WAIT_S):
+            self.poll_calls.append(self.client_key)
+            if len(self.poll_calls) == 1:
+                self.client_key = "ck_new_0123456789abcdef"
+                raise AuthError("旧 key 在途 401", code=40101)
+            assert self.stop_event is not None
+            self.stop_event.set()
+            return None
+
+        def submit_channel_result(self, payload):
+            self.submits.append(payload)
+            return {"accepted": [payload["job_id"]], "duplicate": False}
+
+    api = RotatingApi()
+    client = _client(paths, credentials, api=api)
+    stop = threading.Event()
+    api.stop_event = stop
+    thread = threading.Thread(target=client.run, args=(stop,), daemon=True)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert api.poll_calls == ["ck_old_0123456789abcdef", "ck_new_0123456789abcdef"]
+    assert [e["event"] for e in events].count("channel.auth_failed") == 0
+    assert [e["event"] for e in events].count("channel.auth_retry") == 1
+
+
+def test_poll_401_uses_rotated_credential_store_key(paths, credentials, events):
+    class RotatingCredsApi:
+        client_key = "ck_old_0123456789abcdef"
+
+        def __init__(self, creds) -> None:
+            self.credential_store = creds
+            self.poll_calls: list[str] = []
+            self.stop_event: threading.Event | None = None
+
+        def poll_channel(self, wait_s: int = facts.CHANNEL_POLL_WAIT_S):
+            self.poll_calls.append(self.client_key)
+            if len(self.poll_calls) == 1:
+                self.credential_store.set_node("node-1", "ck_new_0123456789abcdef")
+                raise AuthError("旧 key 在途 401", code=40101)
+            assert self.stop_event is not None
+            self.stop_event.set()
+            return None
+
+        def submit_channel_result(self, payload):
+            return {"accepted": [payload["job_id"]], "duplicate": False}
+
+    api = RotatingCredsApi(credentials)
+    client = _client(paths, credentials, api=api)
+    stop = threading.Event()
+    api.stop_event = stop
+    thread = threading.Thread(target=client.run, args=(stop,), daemon=True)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert api.poll_calls == ["ck_old_0123456789abcdef", "ck_new_0123456789abcdef"]
+    assert api.client_key == "ck_new_0123456789abcdef"
+
+
+def test_polled_job_discarded_when_stop_event_set(paths, credentials, events):
+    class StopOnPollApi:
+        client_key = "ck_0123456789abcdef"
+
+        def __init__(self) -> None:
+            self.stop_event: threading.Event | None = None
+            self.submits: list[dict] = []
+
+        def poll_channel(self, wait_s: int = facts.CHANNEL_POLL_WAIT_S):
+            assert self.stop_event is not None
+            self.stop_event.set()
+            return dict(JOB)
+
+        def submit_channel_result(self, payload):
+            self.submits.append(payload)
+            return {"accepted": [payload["job_id"]], "duplicate": False}
+
+    api = StopOnPollApi()
+    chat = FakeChat()
+    client = _client(paths, credentials, api=api, chat_call=chat)
+    stop = threading.Event()
+    api.stop_event = stop
+    client.run(stop)
+    assert chat.calls == []
+    assert api.submits == []
+    assert [e["event"] for e in events].count("channel.job_discarded") == 1
+    assert [e["event"] for e in events].count("channel.job_received") == 0
 
 
 def test_poll_errors_backoff_1_5_30(paths, credentials, events):
@@ -577,6 +675,103 @@ def test_daemon_status_exposes_channel_wait_and_state(daemon_env, monkeypatch):
         assert channel["jobs_failed"] == 0
         assert channel["last_job_id"] is None
     finally:
+        daemon.stop()
+
+
+class _DeadOnceChannel:
+    instances: list["_DeadOnceChannel"] = []
+
+    def __init__(self, paths, config, credentials, **kwargs) -> None:
+        self.kwargs = kwargs
+        self.stop_event: threading.Event | None = None
+        _DeadOnceChannel.instances.append(self)
+
+    def snapshot(self):
+        return {"state": "polling", "jobs_done": 0, "jobs_failed": 0,
+                "last_job_id": None, "last_error": None}
+
+    def run(self, stop_event):
+        self.stop_event = stop_event
+        if len(_DeadOnceChannel.instances) == 1:
+            return
+        stop_event.wait(30)
+
+
+class _BlockingChannel:
+    instances: list["_BlockingChannel"] = []
+
+    def __init__(self, paths, config, credentials, **kwargs) -> None:
+        self.config = config
+        self.kwargs = kwargs
+        self.stop_event: threading.Event | None = None
+        self.release = threading.Event()
+        _BlockingChannel.instances.append(self)
+
+    def snapshot(self):
+        return {"state": "polling", "jobs_done": 0, "jobs_failed": 0,
+                "last_job_id": None, "last_error": None}
+
+    def run(self, stop_event):
+        self.stop_event = stop_event
+        if len(_BlockingChannel.instances) == 1:
+            self.release.wait(5)
+        else:
+            stop_event.wait(30)
+
+
+def test_daemon_tick_watchdog_restarts_dead_channel(daemon_env, monkeypatch):
+    paths, store, credentials, mock, make_daemon = daemon_env
+    from djb_node import daemon as daemon_module
+
+    _DeadOnceChannel.instances = []
+    monkeypatch.setattr(daemon_module, "ChannelClient", _DeadOnceChannel)
+    daemon = make_daemon(paths, store, credentials, mock)
+    daemon.start()
+    first_thread = daemon._channel_thread
+    assert first_thread is not None
+    first_thread.join(2.0)
+    try:
+        assert not first_thread.is_alive()
+        result = daemon.reload_config()
+        assert result["ok"] is True and result["changed"] == []
+        assert not first_thread.is_alive()          # 无变更 reload 本身不重启
+        daemon.tick(daemon._now())                  # watchdog 在下一 tick 自愈
+        assert len(_DeadOnceChannel.instances) == 2
+        thread = daemon._channel_thread
+        assert thread is not None and thread.is_alive()
+    finally:
+        daemon.stop()
+
+
+def test_daemon_stop_timeout_keeps_single_channel_and_tick_recovers(
+        daemon_env, monkeypatch):
+    paths, store, credentials, mock, make_daemon = daemon_env
+    from djb_node import daemon as daemon_module
+
+    _BlockingChannel.instances = []
+    monkeypatch.setattr(daemon_module, "ChannelClient", _BlockingChannel)
+    monkeypatch.setattr(facts, "CHANNEL_STOP_JOIN_S", 0.02)
+    daemon = make_daemon(paths, store, credentials, mock)
+    daemon.start()
+    first = _BlockingChannel.instances[0]
+    first_thread = daemon._channel_thread
+    assert first_thread is not None and first_thread.is_alive()
+    try:
+        started = time.monotonic()
+        daemon._stop_channel()
+        assert time.monotonic() - started < 0.5
+        assert first_thread.is_alive()
+        assert daemon._channel_thread is first_thread     # 保留旧引用，不置 None
+        daemon._start_channel()
+        assert len(_BlockingChannel.instances) == 1       # 旧线程退出前不双启
+        first.release.set()
+        first_thread.join(2.0)
+        assert not first_thread.is_alive()
+        daemon.tick(daemon._now())
+        assert len(_BlockingChannel.instances) == 2
+        assert daemon._channel_thread is not None and daemon._channel_thread.is_alive()
+    finally:
+        first.release.set()
         daemon.stop()
 
 

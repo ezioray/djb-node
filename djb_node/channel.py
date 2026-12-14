@@ -399,9 +399,28 @@ class ChannelClient:
         backoff_index = 0
         try:
             while not stop_event.is_set():
+                request_key = getattr(self.api, "client_key", None)
                 try:
                     job_payload = self.api.poll_channel(wait_s=facts.CHANNEL_POLL_WAIT_S)
                 except (AuthError, ForbiddenError) as exc:
+                    current_key = getattr(self.api, "client_key", None)
+                    if (current_key == request_key
+                            and hasattr(self.api, "client_key")):
+                        credential_key = self.credentials.client_key()
+                        if credential_key and credential_key != request_key:
+                            try:
+                                self.api.client_key = credential_key
+                                current_key = credential_key
+                            except Exception:              # pragma: no cover - 防御
+                                pass
+                    if current_key != request_key:
+                        # 在途 poll 用旧 key 收到 401/403，但 reload 已把凭据/API key
+                        # 换成新钥：不退出线程，下一轮用新 key 重试。
+                        self._last_error = type(exc).__name__
+                        event("channel.auth_retry", level="warning",
+                              error=type(exc).__name__, code=exc.code,
+                              node_id=self.credentials.node_id())
+                        continue
                     self._last_error = type(exc).__name__
                     self._set_state("stopping")
                     event("channel.auth_failed", level="warning",
@@ -418,6 +437,13 @@ class ChannelClient:
                     self._wait(float(delay), stop_event)
                     continue
                 backoff_index = 0
+                if stop_event.is_set():
+                    if job_payload is not None:
+                        raw_id = (job_payload.get("job_id")
+                                  if isinstance(job_payload, Mapping) else None)
+                        event("channel.job_discarded", level="warning",
+                              job_id=str(raw_id or "")[:64], reason="stopping")
+                    break
                 if job_payload is None:            # 204：无 job，立即再 poll
                     continue
                 self._handle(job_payload, stop_event)
@@ -431,6 +457,11 @@ class ChannelClient:
 
     # ── 单个 job
     def _handle(self, payload: dict[str, Any], stop_event: threading.Event) -> None:
+        if stop_event.is_set():
+            raw_id = payload.get("job_id") if isinstance(payload, Mapping) else None
+            event("channel.job_discarded", level="warning",
+                  job_id=str(raw_id or "")[:64], reason="stopping")
+            return
         job = parse_job(payload)
         if job is None:
             raw_id = payload.get("job_id") if isinstance(payload, Mapping) else None
