@@ -602,8 +602,10 @@ def _hero_text(hero: Hero) -> list[str]:
     if hero.kicker:
         lines.append("  " + hero.kicker)
     if hero.body:
-        lines.append("  " + hero.body)
-    lines.append("  " + hero.runtime_label + "：" + hero.runtime)
+        for part in str(hero.body).splitlines():
+            lines.append("  " + part)
+    if hero.runtime not in ("", "—"):
+        lines.append("  " + hero.runtime_label + "：" + hero.runtime)
     if hero.gauge is not None:
         lines.append("  " + (hero.gauge.label or "仪表环") + "：" + hero.gauge.value)
     if hero.metrics:
@@ -930,142 +932,241 @@ def _hourly_chart(snapshot: Snapshot, *, hours: int = CHART_HOURS) -> Chart:
                       + str(inside) + " 张收据")
 
 
-def _hero(snapshot: Snapshot) -> Hero:
-    """状态主卡：全部字段来自既有数据域；缺什么就写「—」，不补 0、不编运行时长。"""
+#: 总览「在途任务」认的 tasks 运行态（与任务队列页同一套词：running/queued/pending + inflight 布尔）
+OVERVIEW_INFLIGHT_STATES = ("running", "queued", "pending", "starting", "in_progress")
+
+#: Token Plan 上游接入方式 → 人话（总览 hero「当前生效方式」）
+ACCESS_TYPE_TEXT = {"A1": "A1 直填 Key", "A2": "A2 本机 Agent"}
+
+
+def _overview_today_tokens(snapshot: Snapshot) -> str:
+    """今日 tokens ← ``token_plan.usage[name=='daily'].used``；缺数据给「—」，不补 0。"""
+    if not snapshot.ok("token_plan"):
+        return "—"
+    daily = _token_plan_usage(_section(snapshot, "token_plan"), "daily")
+    used = daily.get("used") if daily else None
+    number = _seconds(used)
+    return "—" if number is None else f"{number:,}"
+
+
+def _overview_today_earnings(snapshot: Snapshot) -> tuple[str, str]:
+    """今日收益 ← ``earnings.today`` / ``status.today_earnings``（不在前端另算金额）。"""
+    earnings = _section(snapshot, "earnings")
     status = _section(snapshot, "status")
+    value = earnings.get("today")
+    if value is None:
+        value = status.get("today_earnings")
+    text = _num(value)
+    unit = str(earnings.get("currency") or "USDT") if text != "—" else ""
+    return text, unit
+
+
+def _overview_inflight(snapshot: Snapshot) -> str:
+    """在途 ← ``tasks`` 运行态行数；tasks 缺失时退回 ``status.inflight`` 条数；都没有给「—」."""
+    tasks = _section(snapshot, "tasks")
+    rows = tasks.get("rows")
+    if isinstance(rows, list):
+        count = 0
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            state = str(row.get("state") or row.get("status") or "")
+            if row.get("inflight") is True or state in OVERVIEW_INFLIGHT_STATES:
+                count += 1
+        return str(count)
+    status = _section(snapshot, "status")
+    inflight = status.get("inflight")
+    if isinstance(inflight, list):
+        return str(len(inflight))
+    return "—"
+
+
+def _overview_upstreams(snapshot: Snapshot) -> tuple[str, str, list[Any] | None]:
+    """上游 / 模型 ← ``token_plan.upstreams`` 条数与 ``model_count`` 之和。
+
+    返回 ``(条数, 模型数, 原始列表)``；数据域缺失 → ``("—", "—", None)``；
+    模型数只要有一条上游缺数值就给 ``—``（不拿残缺求和冒充总数）。
+    """
+    plan = _section(snapshot, "token_plan")
+    upstreams = plan.get("upstreams")
+    if not isinstance(upstreams, list):
+        return "—", "—", None
+    counts: list[int] = []
+    complete = True
+    for item in upstreams:
+        if not isinstance(item, Mapping):
+            complete = False
+            continue
+        count = item.get("model_count")
+        if isinstance(count, int) and not isinstance(count, bool):
+            counts.append(count)
+        else:
+            complete = False
+    models = str(sum(counts)) if complete else "—"
+    return str(len(upstreams)), models, upstreams
+
+
+def _overview_modes(upstreams: list[Any] | None) -> str:
+    """生效方式一行（从上游的 ``access_type`` 派生，不写死 A1/A2）。"""
+    if not upstreams:
+        return ""
+    seen: list[str] = []
+    for item in upstreams:
+        if not isinstance(item, Mapping):
+            continue
+        kind = str(item.get("access_type") or "").strip()
+        if kind and kind not in seen:
+            seen.append(kind)
+    if not seen:
+        return ""
+    return "当前生效方式：" + " · ".join(ACCESS_TYPE_TEXT.get(kind, kind) for kind in seen)
+
+
+def _overview_bind_text(bound: bool | None) -> tuple[str, str]:
+    if bound is True:
+        return "✓ 已绑定", "mint"
+    if bound is False:
+        return "— 未绑定 Token Plan", "amber"
+    return "— 未知", "muted"
+
+
+def _overview_accept_text(snapshot: Snapshot, bound: bool | None) -> tuple[str, str]:
+    """接单一句话：未绑定时云端不会派单，不许写「运行中」。
+
+    沿用 F50/F50b 口径（不因 V5 换皮回退）：
+    * ``accepting`` 读不到 → 写「接单未确认」，不许写成「不接新任务」；
+    * 云端 ``accepting=False`` 而本机 online → 两个事实都写出来，不挑一边；
+    * 心跳时间戳是 UTC → 经 ``_local_time`` 转本地再取 HH:MM。
+    """
+    if bound is False:
+        return "— 未在接单", "muted"
+    status = _section(snapshot, "status")
+    yield_state = _section(snapshot, "yield")
+    state = str(status.get("state") or "unknown")
+    mapping = {
+        "online": ("✓ 运行中", "mint"),
+        "starting": ("◐ 启动中", "amber"),
+        "paused": ("‖ 已暂停", "amber"),
+        "updating": ("◐ 更新中", "amber"),
+        "stopped": ("— 已停止", "muted"),
+        "error": ("✕ 错误", "red"),
+    }
+    text, tone = mapping.get(state, ("— 状态未知", "muted"))
+    if state not in ("online", "starting"):
+        return text, tone
+    accepting = yield_state.get("accepting")
+    if accepting is None:
+        return text + " · 接单未确认", ("amber" if tone == "mint" else tone)
+    if accepting is False:
+        return text + " · 云端标记不接新任务", "amber"
+    if str(yield_state.get("accepting_source") or "") == "heartbeat":
+        localized = _local_time(yield_state.get("heartbeat_at"))
+        hhmm = localized[-5:] if len(localized) >= 16 else ""
+        text += " · 允许接单" + (("（心跳 " + hhmm + "）") if hhmm else "")
+    return text, tone
+
+
+def _overview_verify(snapshot: Snapshot) -> tuple[str, str]:
+    """今日验证 ← ``receipts.rows`` 的验证通过数 / 总数；读不到给「—」."""
+    if not snapshot.ok("receipts"):
+        return "—", "muted"
+    receipts = _section(snapshot, "receipts")
+    rows = [row for row in (receipts.get("rows") or ()) if isinstance(row, Mapping)]
+    verified = sum(1 for row in rows
+                   if str(row.get("state") or row.get("status") or "")
+                   in ("verified", "accepted"))
+    total = len(rows)
+    if not total:
+        return "—", "muted"
+    text = f"{verified} / {total} 通过"
+    return text, ("mint" if verified == total else "default")
+
+
+def _overview_resource(snapshot: Snapshot) -> str:
+    """资源摘要（P2 首屏保留）：GPU 利用率 / 显存 / 负载；缺项写「—」。"""
     gpu = _section(snapshot, "gpu")
     device = _first_device(gpu)
-    yield_state = _section(snapshot, "yield")
-    receipts = _section(snapshot, "receipts")
     bench = _section(snapshot, "bench")
-    access = _section(snapshot, "access")
-    binding = _mapping(access.get("binding"))
-    profile = _mapping(_section(snapshot, "account").get("profile"))
-    state = str(status.get("state") or "unknown")
-    paused = state == "paused"
-    # 绑定是本机能不能接单/收钱的前置。先算出来，标题和动作都要用：
-    # 旧实现只把「未绑定」塞进 hint，标题仍是「正在接单」——真机上同一张卡
-    # 自相矛盾（P1-3，2026-12-07 截图）。
-    bound_ok, _bound_id = binding_state(snapshot)
-    titles = {"online": "正在接单", "starting": "正在启动",
-              "paused": "已暂停接单", "updating": "正在更新",
-              "stopped": "还没开始接单", "error": "有异常，需要处理"}
-    chips = {"online": ("● 实时", "mint"), "starting": ("◐ 启动中", "amber"),
-             "paused": ("● PAUSED", "amber"), "updating": ("◐ UPDATING", "amber"),
-             "stopped": ("○ STOPPED", "muted"), "error": ("✕ ERROR", "red")}
-    if bound_ok is False and state in ("online", "starting"):
-        # 未绑定时 daemon 即使报 online 也不能说「正在接单」：云端不会给这台机器派单，
-        # 客户会以为已经能赚钱。标题/眉标都改成绑定口径，主按钮仍是「绑定这台电脑」。
-        titles = dict(titles)
-        titles[state] = "还没绑定这台电脑"
-        chips = dict(chips)
-        chips[state] = ("○ 未绑定", "amber")
-    chip, chip_tone = chips.get(state, ("? 状态未知", "muted"))
-    node_id = str(profile.get("node_id") or binding.get("node_id") or "—")
-    mode = str(yield_state.get("mode") or "")
-    summary = YIELD_MODE_SUMMARY.get(mode)
-    accepting = yield_state.get("accepting")
-    # F50 更正（2026-11-24 真机复核）：0.5.25 把这里写成「云端标记不接新任务」是**错判** ——
-    # 云端从没下过这个结论。真机制是客户端自己：daemon 刚起、pidfile/控制口还没就绪时，
-    # 离线回退把 accepting 压成 False，而 state 仍是快照里的 online，于是一张卡里
-    # 「正在接单」和「当前不接新任务」同屏。修法：accepting 读不到就是 None（未确认），
-    # 不编布尔值；渲染层照实说「未确认」，并给下一步。
-    source = str(yield_state.get("accepting_source") or "")
-    hb_at = str(yield_state.get("heartbeat_at") or "")
-    if accepting is None:
-        tail = "；接单状态未确认（心跳/控制口还没回话，点右上「刷新」重试）"
-    elif accepting is True and source == "heartbeat":
-        # 心跳新鲜但控制口不通（GUI 子进程常见）：结论可用，但把依据写出来，别让人以为是实时
-        # F50b（真机 0.5.27）：心跳时间戳是 UTC（`...T03:59:12Z`），直接切片会印出 UTC 03:59，
-        # 客户本地是 11:59。和 F46 同一类错——一律走 _local_time 再取 HH:MM。
-        localized = _local_time(hb_at)
-        hhmm = localized[-5:] if len(localized) >= 16 else ""
-        tail = "；当前允许接单（按最近心跳" + (" " + hhmm if hhmm else "") + "）"
-    elif accepting is True:
-        tail = "；当前允许接单"
-    else:
-        tail = "；当前不接新任务"
-    if summary:
-        body = summary + tail
-    elif snapshot.ok("yield"):
-        body = "自动暂停已开启" + tail
-    else:
-        body = "自动暂停状态读不到（数据源未提供）"
-    # 节点整体不在线时，别把「未确认」读成「可以接单」
-    if state not in ("online", "starting") and accepting is None:
-        body += "；节点当前 " + state
-    if bound_ok is False:
-        unbound_note = "这台电脑还没绑定：绑定后才会接单和收款"
-        # online/starting 时原 body 的「当前允许接单」必须被替换掉；其它状态保留
-        # 暂停/异常原因，再追加绑定这一句，不能把真实原因盖掉。
-        body = unbound_note if state in ("online", "starting") else (body + "；" + unbound_note)
     util = _seconds(device.get("utilization_pct"))
-    gauge = GaugeData(None if util is None else min(100, util) / 100.0,
-                      "—" if util is None else str(util) + "%", "GPU 利用率")
-    receipt_rows = [_mapping(row) for row in (receipts.get("rows") or ())]
-    receipt_count = (str(len(receipt_rows)) + " 张") if snapshot.ok("receipts") else "—"
     memory = "—"
     if device.get("memory_used_mb") is not None and device.get("memory_total_mb") is not None:
-        memory = _gigabytes(device.get("memory_used_mb")) + " / " \
-            + _gigabytes(device.get("memory_total_mb"), digits=0)
-    temperature = _seconds(device.get("temperature_c"))
+        memory = (_gigabytes(device.get("memory_used_mb")) + "/"
+                  + _gigabytes(device.get("memory_total_mb"), digits=0) + " GB")
     load = bench.get("cpu_load_1m")
+    parts = [
+        ("GPU " + str(util) + "%") if util is not None else "GPU —",
+        ("显存 " + memory) if memory != "—" else "显存 —",
+        ("负载 " + f"{float(load):.2f}") if _is_number(load) else "负载 —",
+    ]
+    return " · ".join(parts)
+
+
+def _overview_address(snapshot: Snapshot) -> tuple[str, str]:
+    access = _section(snapshot, "access")
+    config = _mapping(access.get("config"))
+    if not snapshot.ok("access"):
+        return "—", "muted"
+    if config.get("usdt_address"):
+        return "已设置", "mint"
+    return "未设置", "amber"
+
+
+def _hero(snapshot: Snapshot) -> Hero:
+    """V5 hero（CR-20261208 §6.1/§6.2）：SHARE / TOKEN PLAN 共享主卡。
+
+    数据全部来自既有 Snapshot（CR-20261214-CLIENT-073 §4.3），缺什么写「—」，
+    不补 0、不抄设计稿里的 41,892 / 6.12 / 5 个模型。
+    """
+    status = _section(snapshot, "status")
+    access = _section(snapshot, "access")
+    binding = _mapping(access.get("binding"))
+    bound_ok, _bound_id = binding_state(snapshot)
+    today_tokens = _overview_today_tokens(snapshot)
+    earn_text, earn_unit = _overview_today_earnings(snapshot)
+    inflight = _overview_inflight(snapshot)
+    up_count, up_models, upstreams = _overview_upstreams(snapshot)
+    up_value = "—" if up_count == "—" else (f"{up_count} / {up_models}" if up_models != "—"
+                                            else f"{up_count} / —")
     metrics = (
-        Metric("收据", receipt_count, note="近 24 小时累计" if snapshot.ok("receipts") else ""),
-        Metric("显存", memory, unit="GB", note="已用 / 总量"),
-        Metric("温度", "—" if temperature is None else str(temperature), unit="°C"),
-        Metric("负载", f"{float(load):.2f}" if _is_number(load) else "—", note="1 分钟平均"),
+        Metric("今日共享", today_tokens, unit=("tokens" if today_tokens != "—" else "")),
+        Metric("今日收益", earn_text, unit=earn_unit),
+        Metric("在途任务", inflight, unit=("个" if inflight != "—" else "")),
+        Metric("上游 / 模型", up_value),
     )
-    # 暂停/恢复的真凭证是 daemon 控制通道：它只接受 online/starting 的 pause 和
-    # user_paused 的 resume（见 tray.actions.apply_control）。旧界面只看 state：
-    # 自动暂停（让路/保守模式/凭据失效）时「恢复接单」也亮着，点下去只会回
-    # 「不是可确认的用户暂停」；daemon 停止时「暂停」也亮着。两者都是假按钮。
-    control_reason = str(status.get("reason") or yield_state.get("reason") or "")
-    control_label = str(status.get("reason_label") or yield_state.get("reason_label") or "")
-    can_pause = state in ("online", "starting")
-    can_resume = paused and control_reason in ("", "user_paused")
-    if can_pause:
-        pause_reason = ""
-    elif paused:
-        pause_reason = "已经是暂停状态"
+    modes = _overview_modes(upstreams)
+    if bound_ok is True:
+        if up_count == "0":
+            chip, chip_tone = "待申报", "amber"
+        elif up_count != "—":
+            chip, chip_tone = f"已绑定 {up_count} 个上游", "mint"
+        else:
+            chip, chip_tone = "已绑定", "mint"
+        body = "你的 Token Plan 订阅额度正在共享给网络；凭据只在本机，平台不接触。"
+        if modes:
+            body += "\n" + modes
+        hint = "凭据不上屏、不上传；共享只在你允许的时段接单。"
+        actions = (Action("", "继续配置共享", nav="token_plan", primary=True),
+                   Action("", "查看收据", nav="receipts"))
+        title = "共享 Token Plan"
+    elif bound_ok is False:
+        title = "还没有共享任何 Token Plan"
+        chip, chip_tone = "未绑定", "amber"
+        body = ("绑定之后，你的 Token Plan 额度才会进入共享池，这台机器才开始接单、才有收益。"
+                "凭据只存本机。")
+        hint = ("只有订阅账号、没有可复制的 API Key？用 A2 让你的 Agent 起一个本机转发口"
+                "（见「Agent 接入」）。")
+        actions = (Action("", "绑定 Token Plan", nav="account", primary=True),)
     else:
-        pause_reason = "daemon 当前没有在接单（" + state + "）：先启动/修复后再暂停"
-    if can_resume:
-        resume_reason = ""
-    elif not paused:
-        resume_reason = "当前不是暂停状态"
-    else:
-        resume_reason = ("当前是自动暂停（" + (control_label or control_reason or "原因未知")
-                         + "），不是用户暂停：不能手动恢复；先按提示处理暂停原因")
-    actions = (
-        # 真机上这个按钮写「暂停 1 小时」，但 daemon 的 pause 没有计时器，会一直暂停到
-        # 手动 resume。不能用一个假时长让客户以为到点自动恢复。
-        Action("yield.pause", "暂停接单", enabled=can_pause, reason=pause_reason),
-        Action("yield.resume", "恢复接单", enabled=can_resume, reason=resume_reason,
-               primary=can_resume),
-        Action("", "调整时段", nav="yield"),
-    )
-    # 2026-11-20 owner：「绑定等关键操作的按钮和文字提醒不够突出」。
-    # 绑定是**能不能接单收钱**的前置，不是普通设置项：没绑定就把主按钮直接给到它，
-    # 并在 hint 里说清后果（原来只有右栏一行小字「绑定与收款（账户与安全）」）。
-    if bound_ok is not True:
-        actions = (Action("", "绑定这台电脑（先做这一步）", nav="account", primary=True),) + \
-            tuple(action for action in actions if not action.primary)
-    if bound_ok is not True:
-        hint = ("这台电脑还没绑定：绑定后才能接单和收款"
-                if snapshot.ok("account") else "绑定状态暂不可用（登录后再看）")
-    elif binding.get("state") in ("bound", "active"):
-        hint = "已授权 1 个客户端"
-    elif snapshot.ok("access"):
-        hint = "还没有客户端授权"
-    else:
-        hint = "授权状态暂不可用"
-    # R2.1 ②：眉标中文化 + 节点号只用短标签（原样是 "NODE STATUS / n_<32 hex>"）
-    node_display = node_label(node_id, profile.get("display_name"))
-    return Hero(kicker="节点状态", title=titles.get(state, "状态未知"),
-                chip=chip, chip_tone=chip_tone, body=body,
-                runtime=_runtime_text(status.get("uptime_s")), gauge=gauge, metrics=metrics,
-                actions=actions, hint=hint)
+        title = "共享状态暂不可用"
+        chip, chip_tone = "状态未知", "muted"
+        body = "绑定状态暂时读不到（登录后再看）；绑定之后，Token Plan 额度才会进入共享池。"
+        hint = "绑定状态暂不可用（登录后再看）"
+        actions = (Action("", "绑定 Token Plan", nav="account", primary=True),)
+    runtime = _runtime_text(status.get("uptime_s"))
+    # V5 没有 GPU 仪表环；资源（GPU / 显存 / 负载）保留在右栏「共享状态」卡里。
+    return Hero(kicker="SHARE / TOKEN PLAN", title=title, chip=chip, chip_tone=chip_tone,
+                body=body, runtime_label="连续运行", runtime=runtime, gauge=None,
+                metrics=metrics, actions=actions, hint=hint)
 
 
 def _is_number(value: Any) -> bool:
@@ -1077,9 +1178,13 @@ def _is_number(value: Any) -> bool:
 
 
 def _rail(snapshot: Snapshot) -> tuple[RailCard, ...]:
-    """右栏三张卡：SETUP（接入进度）/ TODAY（今日四格）/ THROTTLE（让路规则）。
+    """右栏三卡：共享状态（V5）/ SETUP 接入进度 / THROTTLE 自动暂停。
 
-    编辑表单仍只在「接入配置」页（同一个配置文件不允许两处可写）；这里只读展示 + 一键跳转。
+    今日 tokens / 今日收益已在 hero 四指标与「今日收益」卡里，右栏不再重复第四张卡，
+    1440×900 首屏才能把三张卡全部放进折叠线以上。
+
+    V5 共享状态 ← yield / binding / access.usdt_address / receipts 验证数（+ P2 要求的资源摘要）；
+    编辑表单仍只在「本机设置」「账户与安全」，这里只读展示 + 一键跳转。
     """
     access = _section(snapshot, "access")
     config = _mapping(access.get("config"))
@@ -1092,6 +1197,18 @@ def _rail(snapshot: Snapshot) -> tuple[RailCard, ...]:
     # RC15-039 #9：第一步「绑定」用**账户页同一个判定源**（服务端 binding），
     # 不再拿「本机有没有节点凭据」冒充绑定——那正是「3 / 3 接入完成」与「未绑定」同屏的根因。
     bound_ok, _bound_node_id = binding_state(snapshot)
+    accept_text, accept_tone = _overview_accept_text(snapshot, bound_ok)
+    bind_text, bind_tone = _overview_bind_text(bound_ok)
+    address_text, address_tone = _overview_address(snapshot)
+    verify_text, verify_tone = _overview_verify(snapshot)
+    shared = RailCard(
+        kicker="共享状态", title="共享状态", kind="throttle",
+        rows=(("接单", accept_text, accept_tone),
+              ("绑定", bind_text, bind_tone),
+              ("收款地址", address_text, address_tone),
+              ("今日验证", verify_text, verify_tone),
+              ("资源", _overview_resource(snapshot), "default")),
+        foot="接单 / 绑定 / 收款 / 验证取服务端与本机快照；缺数据给「—」。")
     steps = (bound_ok is True, bool(config.get("price_mode")),
              bool(config.get("usdt_address")))
     done = sum(1 for step in steps if step)
@@ -1110,37 +1227,14 @@ def _rail(snapshot: Snapshot) -> tuple[RailCard, ...]:
                      badge=("接入完成" if done == 3 else "待完成"), badge_tone=("mint" if done == 3
                                                                           else "amber"),
                      note=str(done) + " / 3", fields=setup_fields,
-                     actions=(Action("", "绑定与收款（账户与安全）", nav="account",
-                                     primary=done < 2),
-                              Action("", "价格与凭证（本机设置）", nav="access")),
-                     foot="绑定、解绑、USDT 收款地址只在「账户与安全」；价格模式与节点凭证在"
-                          "「本机设置」。")
-    daily = None
-    for item in plan.get("usage") or ():
-        mapping = _mapping(item)
-        if str(mapping.get("name") or "") == "daily":
-            daily = mapping
-            break
-    today_tokens = _seconds(_mapping(daily).get("used")) if daily else None
-    verified = sum(1 for row in receipts.get("rows") or ()
-                   if str(_mapping(row).get("state") or _mapping(row).get("status") or "")
-                   in ("verified", "accepted"))
-    total_receipts = len([1 for row in receipts.get("rows") or () if _mapping(row)])
-    today = RailCard(
-        kicker="今日算力", title="今日收益",
-        badge="进行中" if str(yield_state.get("state") or "") == "online" else "",
-        badge_tone="mint",
-        # 四宫格只留「标签 + 数值」：口径写进卡脚一行，格子高度才装得进一屏（G-16）
-        stats=(Metric("今日收益", _num(earnings.get("today") or status.get("today_earnings")),
-                      unit=str(earnings.get("currency") or "USDT")),
-               Metric("今日 tokens", "—" if today_tokens is None else f"{today_tokens:,}"),
-               Metric("收据数", (str(total_receipts) if snapshot.ok("receipts") else "—")),
-               Metric("验证通过", ("—" if not snapshot.ok("receipts")
-                                 else f"{verified} / {total_receipts}")),
-               ),
-        foot="服务端记账口径；tokens 取共享用量；收据＝本机行数。")
+                     actions=(Action("", "账户与安全", nav="account", primary=done < 2),
+                              Action("", "本机设置", nav="access")),
+                     foot="绑定 / 收款在「账户与安全」；价格 / 凭证在「本机设置」。")
+    daily = _token_plan_usage(plan, "daily") if snapshot.ok("token_plan") else {}
+    today_tokens = _seconds(daily.get("used")) if daily else None
     throttle_rows = (
-        ("并发上限", _num(limits.get("concurrent")) + " 路", "default"),
+        ("并发上限", "—" if limits.get("concurrent") is None
+                    else _num(limits.get("concurrent")) + " 路", "default"),
         ("每日 tokens 上限", "—" if limits.get("daily_tokens") in (None, 0)
                             else f"{_seconds(limits.get('daily_tokens')):,}", "default"),
         ("暂停方式", YIELD_MODE_SUMMARY.get(str(yield_state.get("mode") or ""),
@@ -1162,48 +1256,48 @@ def _rail(snapshot: Snapshot) -> tuple[RailCard, ...]:
                         toggle=("自动暂停接单", bool(yield_state.get("yield_enabled"))),
                         progress=progress,
                         foot="只在你不忙时接单：全屏游戏或开会自动暂停。")
-    return (setup, today, throttle)
+    return (shared, setup, throttle)
 
 
 # ─────────────────────────────────────────────────────────────── 13 个构建器
 def _overview(snapshot: Snapshot) -> View:
+    """V5 总览：SHARE / TOKEN PLAN hero + 四指标 + 双 CTA + 三卡 + 右栏（数据全部来自 Snapshot）。"""
     status, earnings = _section(snapshot, "status"), _section(snapshot, "earnings")
     receipts = _section(snapshot, "receipts")
     yield_state = _section(snapshot, "yield")
-    tasks = _section(snapshot, "tasks")
-    task_rows = [row for row in (tasks.get("rows") or []) if isinstance(row, Mapping)]
-    if tasks and task_rows:
-        count = sum(1 for row in task_rows if row.get("inflight"))
-        task_text = str(count) + " 个在途"
-    else:
-        inflight = status.get("inflight")
-        task_text = (str(len(inflight)) + " 个在途") if isinstance(inflight, list) else "—"
-    reason = status.get("reason_label") or status.get("reason")
-    state_map = {"online": (MARK_DONE + " 运行中", "mint"), "starting": (MARK_WAIT + " 启动中", "amber"),
-                 "paused": (MARK_WAIT + " 已暂停", "amber"), "updating": (MARK_WAIT + " 更新中", "amber"),
-                 "stopped": (MARK_IDLE + " 已停止", "muted"), "error": (MARK_FAIL + " 错误", "red")}
-    state_text, tone = state_map.get(str(status.get("state")), (MARK_UNKNOWN + " 状态未知", "muted"))
-    cards = (
-        Card("今日用量", _num(earnings.get("today") or status.get("today_earnings")) + " USDT",
-             _today_note(earnings.get("today") or status.get("today_earnings")), "mint"),
-        Card("当前任务", task_text, "在途任务", "default"),
-        Card("余额（可用）",
-             ("暂不可用" if earnings.get("balance_note") and earnings.get("balance") is None
-              else _num(earnings.get("balance") or status.get("balance"))),
-             ("账户预付款 · 结算口径见「收益」页" if earnings.get("balance") is not None
-              else str(earnings.get("balance_note") or "余额暂不可用；结算口径见「收益」页")),
-             "default"),
-        Card("接单状态", state_text, str(reason or "无暂停原因"), tone),
-        Card("资源", _bytes(_section(snapshot, "bench").get("mem_available_bytes")) + " 可用内存",
-             "CPU " + str(_section(snapshot, "bench").get("cpu_count") or "—") + " 核", "default"),
-        Card("暂停接单",
-             YIELD_LABEL_BY_KEY.get(str(yield_state.get("mode") or ""),
-                                    str(yield_state.get("mode") or "未设置")),
-             "暂停后与托盘一致", "muted"),
-    )
-    rows = _receipt_rows(receipts.get("rows"))
+    bound_ok, _node_id = binding_state(snapshot)
+    today_tokens = _overview_today_tokens(snapshot)
+    earn_text, earn_unit = _overview_today_earnings(snapshot)
+    accept_text, accept_tone = _overview_accept_text(snapshot, bound_ok)
+    address_text, address_tone = _overview_address(snapshot)
+    bind_value, bind_tone = (
+        ("已绑定", "mint") if bound_ok is True else
+        ("未绑定", "amber") if bound_ok is False else
+        ("未知", "muted"))
+    count_text = (str(len(receipts.get("rows") or ())) + " 张")
+    count_text = (count_text if snapshot.ok("receipts") else "—")
+    receipt_rows = _receipt_rows(receipts.get("rows"))
+    raw_rows = [row for row in (receipts.get("rows") or ()) if isinstance(row, Mapping)]
     # 「最近收据」按时间倒序取最新几条（列表语义；不改任何字段与口径）
-    recent = list(reversed(rows))[:5]
+    recent = list(reversed(receipt_rows))[:5]
+    recent3 = list(reversed(receipt_rows))[:3]
+    if snapshot.ok("receipts") and recent3:
+        recent_meta = "\n".join(
+            row.cells[0] + " · " + row.cells[2] + " · " + row.cells[3] for row in recent3)
+    elif snapshot.ok("receipts"):
+        recent_meta = "完成后自动生成"
+    else:
+        recent_meta = "—"
+    cards = (
+        Card("共享状态", bind_value,
+             "接单 " + accept_text + " · 收款地址 " + address_text, bind_tone),
+        Card("今日收益",
+             (earn_text + " " + earn_unit) if earn_text != "—" and earn_unit else earn_text,
+             "今日共享 " + today_tokens + (" tokens" if today_tokens != "—" else "")
+             + " · 收据 " + count_text,
+             "mint" if earn_text != "—" else "muted"),
+        Card("最近回执", count_text, recent_meta, "default"),
+    )
     return View(
         key="overview", title="总览",
         subtitle="今日用量 · 当前任务 · 资源 · 接单状态 · 收据",
@@ -1213,7 +1307,7 @@ def _overview(snapshot: Snapshot) -> View:
                     narrow_headers=(("本机校验", "校验"),),
                     note=_recent_receipts_note(receipts),
                     empty="还没有收据（完成后自动生成）", title="最近收据"),
-        # 设计样新增：左栏主卡 + 节奏图，右栏三卡（数据仍全部来自上面这些既有数据域）
+        # V5：SHARE / TOKEN PLAN 主卡 + 三卡 + 节奏图 + 右栏三卡（数据仍全部来自既有数据域）
         hero=_hero(snapshot),
         chart=_hourly_chart(snapshot),
         rail=_rail(snapshot),

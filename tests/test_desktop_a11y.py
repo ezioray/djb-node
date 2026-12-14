@@ -57,11 +57,11 @@ def test_overview_tree_mirrors_the_page_in_reading_order():
     root = nodes[0][1]
     assert root.node_id == "view:overview"
     assert root.name.startswith("总览")
-    # 卡片按页面上出现的顺序
+    # 卡片按页面上出现的顺序（V5：三卡 → 共享 hero → 右栏共享状态 / 接入进度 / 自动暂停）
     cards = [node.name for _id, node in nodes if node.role == ROLE_CARD]
-    # 2026-11-20 文案直白化：「今日贡献」→「今日用量」，「让路 / 节能」→「暂停接单」
-    assert cards[:6] == ["今日用量", "当前任务", "余额（可用）", "接单状态", "资源", "暂停接单"]
-    # 让路卡片在总览里出现的档位文案，和 M7 的「只记录偏好」口径一致
+    assert cards == ["共享状态", "今日收益", "最近回执",
+                     "共享 Token Plan", "共享状态", "接入分三步", "自动暂停"]
+    # 自动暂停卡片在总览里出现的档位文案，和 M7 的「只记录偏好」口径一致
     assert "本版仅记录档位偏好" in root_text(view)
 
 
@@ -85,7 +85,8 @@ def test_overview_table_exposes_header_and_rows():
 
 
 def test_actions_report_disabled_state_instead_of_hiding():
-    view = vw.build_view("overview", demo_snapshot())
+    # V5：暂停/恢复动作在「暂停接单」页（总览 hero 只做跳转）；语义不变
+    view = vw.build_view("yield", demo_snapshot())
     resume = _find(view, role=ROLE_ACTION, name="恢复接单")
     assert resume.state & STATE_UNAVAILABLE
     assert resume.description            # 为什么不能点，写在 description 里

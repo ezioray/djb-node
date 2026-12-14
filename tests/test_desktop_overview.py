@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""总览页三块投影（主卡 / 贡献节奏 / 右栏）——纯函数，无 Tk。
+"""总览页三块投影（V5 hero / 贡献节奏 / 三卡 / 右栏）——纯函数，无 Tk。
 
-这些断言盯的是「界面上说了什么话」：缺数据只能是「—」或「暂不可用」，
-绝不把没数据画成 0；节奏图的时间窗锚在 ``Snapshot.fetched_at``，不是本机当前时间。
+CR-20261214-CLIENT-073 P2：总览主卡换成「共享 Token Plan」，四指标 = 今日 tokens /
+今日收益 / 在途 / 上游模型；三卡 = 共享状态 / 今日收益 / 最近回执；右栏 = 共享状态 +
+接入进度 + 自动暂停。数字全部来自既有 Snapshot，缺数据只能是「—」，不补 0、不抄设计稿。
 """
 from __future__ import annotations
 
@@ -28,82 +29,191 @@ def patched(**sections):
     return ds.Snapshot(data, fetched_at=snapshot.fetched_at, source=snapshot.source)
 
 
+def unavailable_snapshot():
+    return ds.Snapshot({name: ds.Unavailable("测试：未接线") for name in ds.SECTIONS})
+
+
 def receipts(*rows):
     return {"rows": list(rows), "total": len(rows)}
 
 
-# ───────────────────────────────────────────────────────────── 主卡
-def test_hero_ring_shows_gpu_utilization_from_the_gpu_section():
+def hero_metrics(view):
+    return {metric.label: metric for metric in view.hero.metrics}
+
+
+def rail_rows(card):
+    return {label: (value, tone) for label, value, tone in card.rows}
+
+
+# ───────────────────────────────────────────────────────────── V5 主卡
+def test_hero_is_share_token_plan_with_the_four_mapped_metrics():
     hero = overview().hero
-    assert hero.gauge is not None
-    assert hero.gauge.label == "GPU 利用率"
-    assert hero.gauge.ratio == pytest.approx(0.62)
-    assert hero.gauge.value == "62%"
+    assert hero.kicker == "SHARE / TOKEN PLAN"
+    assert hero.title == "共享 Token Plan"
+    assert hero.chip == "已绑定 2 个上游" and hero.chip_tone == "mint"
+    assert hero.gauge is None                                  # V5 没有 GPU 仪表环
+    assert "凭据只在本机，平台不接触" in hero.body
+    assert "A1 直填 Key · A2 本机 Agent" in hero.body
+    assert [metric.label for metric in hero.metrics] == [
+        "今日共享", "今日收益", "在途任务", "上游 / 模型"]
+    by_label = hero_metrics(overview())
+    # 数字原样来自 Snapshot：41,892 / 6.12 / 1 / 2 上游 4 模型（不抄设计稿的 /5）
+    assert (by_label["今日共享"].value, by_label["今日共享"].unit) == ("41,892", "tokens")
+    assert (by_label["今日收益"].value, by_label["今日收益"].unit) == ("6.12", "USDT")
+    assert (by_label["在途任务"].value, by_label["在途任务"].unit) == ("1", "个")
+    assert by_label["上游 / 模型"].value == "2 / 4"
 
 
-def test_hero_ring_draws_no_progress_when_utilization_is_missing():
-    gpu = copy.deepcopy(demo_snapshot().sections["gpu"])
-    gpu["devices"][0].pop("utilization_pct")
-    hero = overview(patched(gpu=gpu)).hero
-    # 没有数字 → ratio 是 None（画轨道），中心写「—」，绝不写 0%
-    assert hero.gauge.ratio is None
-    assert hero.gauge.value == "—"
+def test_hero_metrics_follow_snapshot_values_not_hardcoded_design_numbers():
+    plan = copy.deepcopy(demo_snapshot().sections["token_plan"])
+    plan["usage"] = [{"name": "daily", "limit": 200000, "used": 1234}]
+    plan["upstreams"] = [{"id": "up_1", "access_type": "A1", "model_count": 7,
+                          "state": "verified"}]
+    earnings = {"today": "1.50", "currency": "USDT"}
+    tasks = {"rows": [
+        {"id": "t1", "state": "running"},
+        {"id": "t2", "state": "queued"},
+        {"id": "t3", "state": "done"},
+    ]}
+    view = overview(patched(token_plan=plan, earnings=earnings, tasks=tasks))
+    by_label = hero_metrics(view)
+    assert by_label["今日共享"].value == "1,234"
+    assert by_label["今日收益"].value == "1.50"
+    assert by_label["在途任务"].value == "2"
+    assert by_label["上游 / 模型"].value == "1 / 7"
+    assert view.hero.chip == "已绑定 1 个上游"
+    assert "41,892" not in view.plain_text() and "6.12" not in view.plain_text()
+
+
+def test_hero_metrics_never_turn_missing_values_into_zero():
+    view = overview(unavailable_snapshot())
+    by_label = hero_metrics(view)
+    for label in ("今日共享", "今日收益", "在途任务", "上游 / 模型"):
+        assert by_label[label].value == "—", label
+        assert by_label[label].unit == ""
+    assert "0" not in (by_label["今日共享"].value, by_label["今日收益"].value,
+                       by_label["在途任务"].value, by_label["上游 / 模型"].value)
+
+
+def test_hero_today_tokens_requires_daily_usage_and_never_zeroes_missing():
+    plan = copy.deepcopy(demo_snapshot().sections["token_plan"])
+    plan["usage"] = []
+    assert hero_metrics(overview(patched(token_plan=plan)))["今日共享"].value == "—"
+    plan["usage"] = [{"name": "weekly", "limit": 10, "used": 99}]
+    assert hero_metrics(overview(patched(token_plan=plan)))["今日共享"].value == "—"
+    plan["usage"] = [{"name": "daily", "limit": 10, "used": 0}]
+    assert hero_metrics(overview(patched(token_plan=plan)))["今日共享"].value == "0"
+
+
+def test_hero_today_earnings_uses_earnings_then_status_without_recomputing():
+    earnings = dict(demo_snapshot().sections["earnings"])
+    earnings.pop("today", None)
+    status = dict(demo_snapshot().sections["status"])
+    status["today_earnings"] = "2.50"
+    metric = hero_metrics(overview(patched(earnings=earnings, status=status)))["今日收益"]
+    assert (metric.value, metric.unit) == ("2.50", "USDT")
+    earnings["today"] = "0.10"
+    metric = hero_metrics(overview(patched(earnings=earnings, status=status)))["今日收益"]
+    assert metric.value == "0.10"                              # earnings.today 优先
+
+
+def test_hero_inflight_counts_running_rows_with_status_fallback():
+    tasks = {"rows": [{"id": "1", "state": "running"}, {"id": "2", "state": "queued"},
+                      {"id": "3", "state": "done"}, {"id": "4", "inflight": True}]}
+    assert hero_metrics(overview(patched(tasks=tasks)))["在途任务"].value == "3"
+    status = dict(demo_snapshot().sections["status"])
+    status["state"] = "offline"
+    status.pop("inflight", None)
+    metric = hero_metrics(overview(patched(tasks=ds.Unavailable("测试：未接线"),
+                                           status=status)))["在途任务"]
+    assert metric.value == "—"
+    status["inflight"] = [{"id": "a"}, {"id": "b"}]
+    status["tasks_unavailable"] = True
+    # tasks 整域缺失时退回 status.inflight 条数
+    metric = hero_metrics(overview(patched(tasks=ds.Unavailable("测试：未接线"),
+                                           status=status)))["在途任务"]
+    assert metric.value == "2"
+
+
+def test_hero_upstreams_count_and_model_sum_are_honest_about_missing_fields():
+    plan = copy.deepcopy(demo_snapshot().sections["token_plan"])
+    plan["upstreams"] = []
+    view = overview(patched(token_plan=plan))
+    assert hero_metrics(view)["上游 / 模型"].value == "0 / 0"
+    assert view.hero.chip == "待申报" and view.hero.chip_tone == "amber"
+    plan["upstreams"] = [{"id": "a", "model_count": 2}, {"id": "b"}]
+    metric = hero_metrics(overview(patched(token_plan=plan)))["上游 / 模型"]
+    assert metric.value == "2 / —"                            # 不拿残缺求和冒充总数
+
+
+def test_hero_bound_actions_are_page_jumps_to_share_config_and_receipts():
+    hero = overview().hero
+    assert [(action.label, action.nav, action.primary) for action in hero.actions] == [
+        ("继续配置共享", "token_plan", True), ("查看收据", "receipts", False)]
+    assert all(action.key == "" for action in hero.actions)   # 不带动作 key，纯跳页
+    assert hero.hint.startswith("凭据不上屏、不上传")
+
+
+def test_hero_unbound_has_one_primary_bind_cta_and_no_parallel_agent_button():
+    access = copy.deepcopy(demo_snapshot().sections["access"])
+    access["binding"] = {"state": "unbound", "bound": False, "node_id": ""}
+    view = overview(patched(access=access))
+    hero = view.hero
+    assert hero.title == "还没有共享任何 Token Plan"
+    assert hero.chip == "未绑定" and hero.chip_tone == "amber"
+    primaries = [action for action in hero.actions if action.primary]
+    assert len(primaries) == 1
+    assert (primaries[0].label, primaries[0].nav, primaries[0].key) == (
+        "绑定 Token Plan", "account", "")
+    assert len(hero.actions) == 1                              # 空态只推一件事
+    assert "A2" in hero.hint and "Agent 接入" in hero.hint    # Agent 只做文字链
+    assert "正在接单" not in view.plain_text()
+    assert rail_rows(view.rail[0])["接单"][0] == "— 未在接单"
+    assert rail_rows(view.rail[0])["绑定"][0] == "— 未绑定 Token Plan"
+
+
+def test_hero_unknown_binding_never_pretends_to_be_bound_or_unbound():
+    hero = overview(unavailable_snapshot()).hero
+    assert hero.title == "共享状态暂不可用"
+    assert hero.chip == "状态未知" and hero.chip_tone == "muted"
+    assert [action.label for action in hero.actions] == ["绑定 Token Plan"]
+    assert "登录后再看" in hero.hint
 
 
 def test_hero_runtime_is_unavailable_rather_than_invented():
-    """本机数据源还没有 uptime 字段：运行时长只能是「—」，不许编一个。"""
+    """本机数据源还没有 uptime 字段：运行时长只能是「—」，不许编一个（也不画在首屏）。"""
     assert overview().hero.runtime == "—"
+    assert "连续运行：—" not in overview().plain_text()
 
 
 def test_hero_runtime_uses_uptime_only_when_the_field_exists():
     status = dict(demo_snapshot().sections["status"])
     status["uptime_s"] = 3725
-    assert overview(patched(status=status)).hero.runtime == "01:02:05"
+    view = overview(patched(status=status))
+    assert view.hero.runtime == "01:02:05"
+    assert "连续运行：01:02:05" in view.plain_text()
 
 
-def test_hero_metrics_never_turn_missing_values_into_zero():
-    gpu = copy.deepcopy(demo_snapshot().sections["gpu"])
-    gpu["devices"][0].pop("memory_used_mb")
-    gpu["devices"][0].pop("temperature_c")
-    hero = overview(patched(gpu=gpu)).hero
-    by_label = {metric.label: metric for metric in hero.metrics}
-    assert by_label["显存"].value == "—"
-    assert by_label["温度"].value == "—"
-    assert "0" not in (by_label["显存"].value, by_label["温度"].value)
-
-
-def test_hero_hint_tracks_the_access_binding():
-    base = demo_snapshot()
-    bound = overview().hero
-    assert bound.hint == "已授权 1 个客户端"
-    access = dict(base.sections["access"])
-    access["binding"] = {"state": "unbound"}
-    # 2026-11-24 R2.1 文案/交互变更：未绑定时 hint 直说后果（2026-11-20 owner 口径）
-    assert overview(patched(access=access)).hero.hint == "这台电脑还没绑定：绑定后才能接单和收款"
-    unavailable = ds.Snapshot({name: ds.Unavailable("测试：未接线") for name in ds.SECTIONS})
-    # 2026-11-24 R2.1 文案/交互变更：读不到绑定状态时直接说「登录后再看」
-    assert overview(unavailable).hero.hint == "绑定状态暂不可用（登录后再看）"
-
-
-def test_hero_actions_pause_and_resume_are_mutually_exclusive():
-    hero = overview().hero
-    actions = {action.key: action for action in hero.actions if action.key}
-    assert actions["yield.pause"].enabled is True
+def test_pause_and_resume_actions_moved_out_of_overview_but_stay_on_yield_page():
+    """V5 hero 不再放暂停/恢复；它们仍在「暂停接单」页，语义（自动暂停不可手动恢复）不变。"""
+    assert "yield.pause" not in {action.key for action in overview().hero.actions}
+    status = copy.deepcopy(demo_snapshot().sections["status"])
+    status.update({"state": "paused", "reason": "yield_paused",
+                   "reason_label": "检测到你在用这台机器，已自动让路"})
+    yield_state = copy.deepcopy(demo_snapshot().sections["yield"])
+    yield_state.update({"state": "paused", "reason": "yield_paused",
+                        "reason_label": "检测到你在用这台机器，已自动让路"})
+    page = vw.build_view("yield", patched(status=status, **{"yield": yield_state}))
+    actions = {action.key: action for action in page.actions if action.key}
+    assert "yield.pause" in actions and "yield.resume" in actions
     assert actions["yield.resume"].enabled is False
-    assert actions["yield.resume"].reason                     # 置灰必须写原因
-    status = dict(demo_snapshot().sections["status"])
-    status["state"] = "paused"
-    paused = {action.key: action for action in overview(patched(status=status)).hero.actions
-              if action.key}
-    assert paused["yield.pause"].enabled is False
-    assert paused["yield.resume"].enabled is True
-
-
-def test_hero_schedule_entry_is_a_page_jump_not_a_backend_call():
-    """「调整时段」只是跳到让路页：它不许带动作 key（那会被当成后端请求发出去）。"""
-    nav = [action for action in overview().hero.actions if action.nav]
-    assert [action.nav for action in nav] == ["yield"]
-    assert all(action.key == "" for action in nav)
+    assert "自动暂停" in actions["yield.resume"].reason
+    assert actions["yield.pause"].enabled is False             # 已经暂停，不能再暂停
+    running = vw.build_view("yield", demo_snapshot())
+    running_actions = {action.key: action for action in running.actions if action.key}
+    assert running_actions["yield.pause"].enabled is True
+    assert running_actions["yield.resume"].enabled is False
+    assert running_actions["yield.resume"].reason
 
 
 # ───────────────────────────────────────────────────────────── 贡献节奏
@@ -155,21 +265,103 @@ def test_chart_says_unavailable_when_timestamps_are_unreadable():
 
 
 def test_chart_is_unavailable_when_the_receipts_section_is_down():
-    unavailable = ds.Snapshot({name: ds.Unavailable("测试：未接线") for name in ds.SECTIONS})
-    chart = overview(unavailable).chart
+    chart = overview(unavailable_snapshot()).chart
     assert chart.values == () and chart.empty
 
 
+# ─────────────────────────────────────────────────────────── V5 三卡
+def test_cards_map_binding_earnings_and_the_newest_three_receipts():
+    cards = overview().cards
+    assert [card.title for card in cards] == ["共享状态", "今日收益", "最近回执"]
+    shared, today, recent = cards
+    assert shared.value == "已绑定" and shared.tone == "mint"
+    assert "接单 ✓ 运行中" in shared.meta and "收款地址 已设置" in shared.meta
+    assert today.value == "6.12 USDT" and today.tone == "mint"
+    assert "今日共享 41,892 tokens" in today.meta and "收据 23 张" in today.meta
+    assert recent.value == "23 张"
+    lines = recent.meta.splitlines()
+    assert len(lines) == 3                                    # 只放最近 3 条
+    assert lines[0].startswith("rcpt-77a2")                   # 最新在前
+    assert lines[1].startswith("rcpt-77a1")
+    assert lines[2].startswith("rcpt-77a0")
+
+
+def test_cards_show_dash_instead_of_fake_zero_when_sections_are_unavailable():
+    cards = overview(unavailable_snapshot()).cards
+    shared, today, recent = cards
+    assert shared.value == "未知" and shared.tone == "muted"
+    assert today.value == "—" and today.tone == "muted"
+    assert "今日共享 —" in today.meta and "收据 —" in today.meta
+    assert recent.value == "—" and recent.meta == "—"
+
+
+def test_cards_handle_an_unbound_empty_node_without_inventing_numbers():
+    plan = {"upstreams": [], "limits": {}, "usage": [], "node": {"node_id": "n1", "bound": False}}
+    access = {"config": {"node_id": "n1", "usdt_address": "0xabc", "price_mode": "auto"},
+              "binding": {"state": "unbound"}}
+    status = dict(demo_snapshot().sections["status"])
+    status.pop("today_earnings", None)
+    view = overview(patched(token_plan=plan, access=access, receipts=receipts(),
+                            earnings={"today": None}, tasks={"rows": []}, status=status))
+    shared, today, recent = view.cards
+    assert shared.value == "未绑定" and shared.tone == "amber"
+    assert "— 未在接单" in shared.meta
+    assert today.value == "—" and "今日共享 —" in today.meta
+    assert recent.value == "0 张" and recent.meta == "完成后自动生成"
+
+
 # ─────────────────────────────────────────────────────────── 右栏三张卡
-def test_rail_has_setup_today_and_throttle():
+def test_rail_has_shared_status_setup_and_throttle():
     rail = overview().rail
-    assert [card.kind for card in rail] == ["setup", "stats", "throttle"]
+    assert [card.kind for card in rail] == ["throttle", "setup", "throttle"]
+    assert [card.kicker for card in rail] == ["共享状态", "接入进度", "自动暂停"]
     assert all(card.kicker and card.title for card in rail)
+
+
+def test_shared_status_card_maps_yield_binding_address_and_verification():
+    rows = rail_rows(overview().rail[0])
+    assert rows["接单"] == ("✓ 运行中", "mint")
+    assert rows["绑定"] == ("✓ 已绑定", "mint")
+    assert rows["收款地址"] == ("已设置", "mint")
+    assert rows["今日验证"] == ("21 / 23 通过", "default")
+    assert "GPU 62%" in rows["资源"][0]
+    assert "显存 9.6/12 GB" in rows["资源"][0]
+
+
+def test_shared_status_card_keeps_resource_row_without_fake_zeros_when_gpu_missing():
+    gpu = copy.deepcopy(demo_snapshot().sections["gpu"])
+    gpu["devices"][0].pop("utilization_pct")
+    gpu["devices"][0].pop("memory_used_mb")
+    rows = rail_rows(overview(patched(gpu=gpu)).rail[0])
+    assert "GPU —" in rows["资源"][0] and "显存 —" in rows["资源"][0]
+    assert "0%" not in rows["资源"][0]
+
+
+def test_shared_status_card_when_unbound_or_unavailable():
+    access = copy.deepcopy(demo_snapshot().sections["access"])
+    access["binding"] = {"state": "unbound", "bound": False}
+    rows = rail_rows(overview(patched(access=access)).rail[0])
+    assert rows["绑定"] == ("— 未绑定 Token Plan", "amber")
+    assert rows["接单"] == ("— 未在接单", "muted")
+    rows = rail_rows(overview(unavailable_snapshot()).rail[0])
+    assert rows["绑定"] == ("— 未知", "muted")
+    assert rows["收款地址"] == ("—", "muted")
+    assert rows["今日验证"] == ("—", "muted")
+    assert "0" not in rows["今日验证"][0]
+
+
+def test_shared_status_verification_requires_receipts_and_never_fakes_percent():
+    rows = receipts({"receipt_id": "a", "state": "accepted"},
+                    {"receipt_id": "b", "state": "running"})
+    assert rail_rows(overview(patched(receipts=rows)).rail[0])["今日验证"][0] == "1 / 2 通过"
+    assert rail_rows(overview(patched(receipts=receipts())).rail[0])["今日验证"][0] == "—"
+    down = rail_rows(overview(patched(receipts=ds.Unavailable("测试：未接线"))).rail[0])
+    assert down["今日验证"][0] == "—"
 
 
 def test_setup_card_is_read_only_and_hands_writing_to_the_two_real_pages():
     """RC14 E：右栏只做摘要；写入分给**唯一**入口——绑定/收款 → account，价格/凭证 → access。"""
-    setup = overview().rail[0]
+    setup = overview().rail[1]
     assert setup.fields
     assert not any(field.editable for field in setup.fields)  # 同一个配置文件不许两处可写
     assert setup.fields[0].secret is True                     # 凭证只露掩码
@@ -182,25 +374,9 @@ def test_setup_card_is_read_only_and_hands_writing_to_the_two_real_pages():
 def test_setup_card_counts_steps_from_the_real_config():
     access = {"config": {"node_secret": "x", "price_mode": "auto"},
               "binding": {"state": "bound"}}
-    setup = overview(patched(access=access)).rail[0]
+    setup = overview(patched(access=access)).rail[1]
     assert setup.note == "2 / 3"
     assert setup.badge == "待完成" and setup.badge_tone == "amber"
-
-
-def test_today_card_has_four_cells_and_keeps_the_server_side_ledger():
-    today = overview().rail[1]
-    labels = [stat.label for stat in today.stats]
-    assert labels == ["今日收益", "今日 tokens", "收据数", "验证通过"]
-    assert today.stats[0].value == "6.12" and today.stats[0].unit == "USDT"
-    assert "服务端记账口径" in today.foot
-
-
-def test_today_card_says_unavailable_instead_of_zero_when_receipts_are_down():
-    snapshot = patched(receipts=ds.Unavailable("测试：收据接口未接线"))
-    today = overview(snapshot).rail[1]
-    by_label = {stat.label: stat for stat in today.stats}
-    assert by_label["收据数"].value == "—"
-    assert by_label["验证通过"].value == "—"
 
 
 def test_throttle_card_shows_limits_and_the_yield_mode():
@@ -226,10 +402,14 @@ def test_throttle_card_says_off_when_the_yield_daemon_is_stopped():
 def test_plain_text_carries_the_whole_overview_so_screenshots_are_not_the_only_evidence():
     view = overview()
     text = view.plain_text()
-    for needle in (view.hero.title, view.hero.gauge.label, view.chart.title,
-                   view.chart.peak, view.rail[0].title, view.rail[1].title,
-                   view.rail[2].title, "自动暂停接单：开"):
+    for needle in (view.hero.kicker, view.hero.title, view.hero.chip,
+                   view.hero.metrics[0].label, view.hero.metrics[0].value,
+                   view.cards[0].title, view.cards[1].title, view.cards[2].title,
+                   view.chart.title, view.chart.peak,
+                   view.rail[0].title, view.rail[1].title, view.rail[2].title,
+                   "自动暂停接单：开"):
         assert needle in text, needle
+    assert "SHARE / TOKEN PLAN" in text
 
 
 def test_overview_only_builds_the_dashboard_for_the_overview_view():
@@ -265,69 +445,3 @@ def test_overview_does_not_promise_tier_effects_this_version_does_not_have():
     for phrase in ("满载", "实时算力", "不使用电脑时"):
         assert phrase not in text, phrase
     assert "本版仅记录档位偏好" in text
-
-
-# ───────────────────────────── 2026-12-09 客户端 BUG 排查回归
-def _hero_actions(view):
-    return {action.key: action for action in view.hero.actions if action.key}
-
-
-def test_hero_never_claims_online_when_this_computer_is_unbound():
-    """P1-3：总览同一张卡里「正在接单」+「绑定这台电脑」自相矛盾。
-
-    真机 0.6.5（2026-12-07）上 daemon 报 online、账户仍未绑定，主卡标题
-    「正在接单 / 当前允许接单」，下一步却是「绑定这台电脑」。未绑定就是不能
-    接单/收款，标题必须让位给绑定口径。
-    """
-    access = copy.deepcopy(demo_snapshot().sections["access"])
-    access["binding"] = {"state": "unbound", "bound": False, "node_id": ""}
-    view = overview(patched(access=access))
-    assert view.hero.title == "还没绑定这台电脑"
-    assert "正在接单" not in view.plain_text()
-    assert "绑定后才会接单和收款" in view.hero.body
-    # 「绑定」仍然是第一主按钮，不能因为改标题把入口弄丢。
-    assert any(action.label.startswith("绑定这台电脑") and action.primary
-               for action in view.hero.actions)
-
-
-def test_hero_pause_label_does_not_promise_a_fake_hour():
-    """daemon 的 pause 没有计时器；「暂停 1 小时」会让客户以为到点自动恢复。"""
-    labels = [action.label for action in overview().hero.actions]
-    assert "暂停接单" in labels
-    assert not any("1 小时" in label for label in labels)
-
-
-def test_hero_resume_is_disabled_for_automatic_pauses():
-    """控制通道只允许恢复 user_paused；自动暂停时 resume 是假按钮。"""
-    status = copy.deepcopy(demo_snapshot().sections["status"])
-    status.update({"state": "paused", "reason": "yield_paused",
-                   "reason_label": "检测到你在用这台机器，已自动让路"})
-    yield_state = copy.deepcopy(demo_snapshot().sections["yield"])
-    yield_state.update({"state": "paused", "reason": "yield_paused",
-                        "reason_label": "检测到你在用这台机器，已自动让路"})
-    actions = _hero_actions(overview(patched(status=status, **{"yield": yield_state})))
-    resume = actions["yield.resume"]
-    assert resume.enabled is False
-    assert "自动暂停" in resume.reason and "不能手动恢复" in resume.reason
-
-
-def test_hero_resume_stays_available_for_user_pause():
-    status = copy.deepcopy(demo_snapshot().sections["status"])
-    status.update({"state": "paused", "reason": "user_paused",
-                   "reason_label": "用户已暂停"})
-    yield_state = copy.deepcopy(demo_snapshot().sections["yield"])
-    yield_state.update({"state": "paused", "reason": "user_paused",
-                        "reason_label": "用户已暂停"})
-    actions = _hero_actions(overview(patched(status=status, **{"yield": yield_state})))
-    assert actions["yield.resume"].enabled is True
-    assert actions["yield.resume"].reason == ""
-
-
-def test_hero_pause_is_disabled_when_daemon_is_not_accepting():
-    """停止/错误态点「暂停」只会被控制通道拒绝；不能画成可点。"""
-    status = copy.deepcopy(demo_snapshot().sections["status"])
-    status.update({"state": "stopped", "reason": None})
-    actions = _hero_actions(overview(patched(status=status)))
-    pause = actions["yield.pause"]
-    assert pause.enabled is False
-    assert "没有在接单" in pause.reason

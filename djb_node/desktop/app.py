@@ -3167,11 +3167,21 @@ class DesktopApp:
             right.grid(row=1, column=0, sticky="nsew", pady=(12, 0))
         if view.hero is not None:
             self._render_hero(left, view.hero)
+        if view.cards:
+            # V5 总览三卡（共享状态 / 今日收益 / 最近回执）：0.7.2 之前 dashboard 没画
+            # ``view.cards``（只在 plain_text 里）——V5 需要它们出现在 hero 下方。
+            cards = tk.Frame(left, background=dual.color("bg"), bd=0, highlightthickness=0)
+            cards.pack(fill="x", pady=(0, 10))
+            per_row = self._cards_per_row(len(view.cards))
+            for column in range(max(1, per_row)):
+                cards.columnconfigure(column, weight=1, uniform="dash-card")
+            for index, card in enumerate(view.cards):
+                self._render_card(cards, card, index, per_row=per_row, wrap_step=40)
         if view.chart is not None:
             self._render_chart(left, view.chart)
         if view.table is not None:
             # 总览只放「最近几张」：整页要一屏装下（G-16），完整列表在「收据」页
-            self._render_table(view.table, parent=left, max_rows=4)
+            self._render_table(view.table, parent=left, max_rows=3)
         for extra in view.tables:
             self._render_table(extra, parent=left, max_rows=4, primary=False)
         for card in view.rail:
@@ -3246,13 +3256,16 @@ class DesktopApp:
                               foreground=dual.color("ink2"), background=surface, anchor="w",
                               justify="left")
         body_label.pack(fill="x", pady=(4, 0))
-        runtime = tk.Frame(text, background=surface)
-        runtime.pack(fill="x", pady=(3, 0))
-        tk.Label(runtime, text=hero.runtime_label, font=fonts.sans(kit.px("micro")),
-                 foreground=dual.color("muted_text"), background=surface).pack(side="left")
-        tk.Label(runtime, text=hero.runtime,
-                 font=fonts.for_text(hero.runtime, kit.px("body"), bold=True),
-                 foreground=dual.color("ink"), background=surface).pack(side="left", padx=(6, 0))
+        # V5：没有 uptime 数据时不画一行「连续运行 —」；有真运行时长才展示。
+        if hero.runtime not in ("", "—"):
+            runtime = tk.Frame(text, background=surface)
+            runtime.pack(fill="x", pady=(3, 0))
+            tk.Label(runtime, text=hero.runtime_label, font=fonts.sans(kit.px("micro")),
+                     foreground=dual.color("muted_text"), background=surface).pack(side="left")
+            tk.Label(runtime, text=hero.runtime,
+                     font=fonts.for_text(hero.runtime, kit.px("body"), bold=True),
+                     foreground=dual.color("ink"), background=surface).pack(side="left",
+                                                                          padx=(6, 0))
         # 说明文字按卡片实际宽度换行（窗口变宽/变窄都不截断）
         def _fit(_event: Any = None) -> None:
             try:
@@ -3278,15 +3291,16 @@ class DesktopApp:
             foot = tk.Frame(body, background=surface)
             # B6：底部留 2px，别让 1px 描边贴着卡片下缘/下一行
             foot.pack(fill="x", pady=(7, 2))
+            actions_row = tk.Frame(foot, background=surface)
+            actions_row.pack(fill="x")
+            for action in hero.actions:
+                self._render_action(actions_row, action, ground=surface)
             if hero.hint:
-                # B6：提示先 pack（side=right）并限宽换行 —— 旧实现里它排在按钮后面，
-                # 剩余宽度不够时被内容画布右缘裁掉（「已授权 1 个客户端」就是这样丢字的）。
+                # V5 的 hint 是按钮下方一整行（长句按卡片宽度换行；不再挤在按钮右侧被裁）。
+                # 固定限宽（不随滚动条出现/消失重算高度，避免 geometry 来回抖）
                 tk.Label(foot, text=hero.hint, font=fonts.sans(kit.px("micro")),
                          foreground=dual.color("muted_text"), background=surface,
-                         anchor="e", justify="right", wraplength=240).pack(
-                             side="right", padx=(10, 0))
-            for action in hero.actions:
-                self._render_action(foot, action, ground=surface)
+                         anchor="w", justify="left", wraplength=520).pack(fill="x", pady=(4, 0))
 
     def _render_chart(self, parent: Any, chart: Chart) -> None:
         """贡献节奏柱图：没有时序就只写一句实话，不画假柱子。"""
@@ -3511,7 +3525,8 @@ class DesktopApp:
         except Exception:                              # pragma: no cover - 还没建壳
             return 4
 
-    def _render_card(self, parent: Any, card: Card, index: int, *, per_row: int = 4) -> None:
+    def _render_card(self, parent: Any, card: Card, index: int, *, per_row: int = 4,
+                     wrap_step: int = 0) -> None:
         """指标卡：圆角 + 1px 描边 + 白底，取值按 tone 上色，文字按卡片实宽换行。"""
         kit, tk = self._kit, self._tk
         fonts = self._fonts
@@ -3535,11 +3550,18 @@ class DesktopApp:
                             anchor="w", justify="left")
             meta.pack(fill="x", pady=(3, 0))
 
+        last_width: list[int] = [0]
+
         def _fit(_event: Any = None) -> None:
             try:
                 width = max(90, box.winfo_width() - 30)
             except Exception:                          # pragma: no cover - 控件已销毁
                 return
+            # 总览三卡：滚动条出现/收起只差 ~15px，必须给换行宽度加迟滞，
+            # 否则「窄→多一行→出滚动条→更窄→更多行」会和 _sync_scrollbar 互卷。
+            if wrap_step and last_width[0] and abs(width - last_width[0]) <= wrap_step:
+                return
+            last_width[0] = width
             for widget in (value, meta):
                 if widget is None:
                     continue

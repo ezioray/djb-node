@@ -172,14 +172,15 @@ def test_gpu_absent_says_so():
     assert view.table is not None and not view.table.rows
 
 
-def test_gpu_absent_keeps_the_overview_gauge_honest():
-    """没有 GPU 时仪表环给「—」，**不许**画成 0%（0 和「没有数据」是两件事）。"""
+def test_gpu_absent_keeps_the_overview_resource_row_honest():
+    """V5 总览没有仪表环；没有 GPU 时右栏「资源」给「—」，**不许**画成 0%。"""
     sections = dict(demo_snapshot().sections)
     sections["gpu"] = {"present": False, "devices": [], "note": "无 GPU"}
-    hero = vw.build_view("overview", ds.Snapshot(sections)).hero
-    assert hero is not None and hero.gauge is not None
-    assert hero.gauge.ratio is None and hero.gauge.value == "—"
-    assert {metric.label: metric.value for metric in hero.metrics}["显存"] == "—"
+    view = vw.build_view("overview", ds.Snapshot(sections))
+    assert view.hero is not None and view.hero.gauge is None
+    rows = {label: value for label, value, _tone in view.rail[0].rows}
+    assert "GPU —" in rows["资源"] and "显存 —" in rows["资源"]
+    assert "0%" not in rows["资源"]
 
 
 def test_models_incompatible_rows_greyed_with_reason():
@@ -1688,7 +1689,8 @@ def test_no_english_in_any_page_eyebrow():
         if view.chart is not None:
             eyebrows += [view.chart.kicker, view.chart.title]
         hits = [text for text in eyebrows if text and ia.has_english(text)
-                and not any(name in text for name in EYEBROW_PRODUCT_NAMES)]
+                and not any(name in text for name in EYEBROW_PRODUCT_NAMES)
+                and text != "SHARE / TOKEN PLAN"]     # V5 总览主卡指定英文眉标（CR §13.3）
         if hits:
             offenders[key] = hits
     assert offenders == {}, "眉标里还有英文：" + repr(offenders)
@@ -1870,15 +1872,14 @@ def test_overview_surfaces_cloud_local_disagreement():
     section = {"status": {"state": "online"},
                "yield": {"mode": "auto", "accepting": False}}
     text = vw.build_view("overview", ds.Snapshot(section)).plain_text()
-    if "正在接单" in text and "云端标记" in text:
-        assert "对不上" in text
+    assert "运行中" in text and "云端标记不接新任务" in text
 
 
 def test_overview_does_not_claim_paused_when_accepting_unknown():
     """F50 更正：accepting 读不到（None）时不许说「不接新任务」，state=online 更不许自相矛盾。"""
     section = {"status": {"state": "online"}, "yield": {"mode": "auto", "accepting": None}}
     text = vw.build_view("overview", ds.Snapshot(section)).plain_text()
-    assert "正在接单" in text
+    assert "运行中" in text
     assert "不接新任务" not in text
     assert "未确认" in text or "待确认" in text
 

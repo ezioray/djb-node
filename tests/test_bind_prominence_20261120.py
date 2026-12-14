@@ -16,12 +16,14 @@ def test_overview_hero_puts_binding_first_when_not_bound():
     hero = view.hero
     assert hero is not None
     first = hero.actions[0]
-    assert "绑定这台电脑" in first.label
+    # V5（CR-20261214-CLIENT-073 §13.3）：未绑定唯一主按钮「绑定 Token Plan」→ 账户与安全
+    assert first.label == "绑定 Token Plan"
     assert first.primary is True and first.nav == "account"
-    assert "绑定后才能接单" in hero.hint
+    assert len(hero.actions) == 1
+    assert "绑定之后" in hero.body and "A2" in hero.hint
 
     sections2 = dict(sections)
     sections2["access"] = {"binding": {"state": "bound", "node_id": "n_x"}}
     view2 = vw.build_view("overview", ds.Snapshot(sections2))
     labels = [action.label for action in view2.hero.actions]
-    assert not any("绑定这台电脑" in label for label in labels)
+    assert not any("绑定 Token Plan" in label for label in labels)
