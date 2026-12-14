@@ -799,7 +799,89 @@ class Daemon:
                   "pricing_sync": self._pricing_sync_thread}.get(name)
         return bool(thread is not None and thread.is_alive())
 
-    def _apply_subsystem_toggles(self, fresh: ClientConfig) -> list[str]:
+    def _refresh_subsystem_credentials(self, current_key: str | None) -> list[str]:
+        """凭据重载后把新 client_key 同步到常驻子系统的 NodeApi（不碰在途请求）。
+
+        channel 收到 401/403 会直接退出线程：线程活着时更新其 api.client_key，
+        下一次 poll 即带新钥（不打断当前 job）；线程已死且「仍该工作」时重启线程。
+        model_sync / notifications 的周期循环会自己重试，刷新其 NodeApi 凭据即可。
+        """
+        applied: list[str] = []
+        if not current_key:
+            return applied
+        channel_running = self._subsystem_running("channel")
+        channel_api = getattr(self._channel, "api", None)
+        if (channel_running and channel_api is not None
+                and getattr(channel_api, "client_key", None) != current_key):
+            channel_api.client_key = current_key
+            applied.append("channel:credentials")
+        if (not channel_running and self._channel_thread is not None
+                and self._channel_wanted()):
+            self._start_channel()
+            applied.append("channel:restarted")
+        for name, client in (("model_sync", self._model_sync),
+                             ("notifications", self._notifications)):
+            api = getattr(client, "api", None)
+            if api is not None and getattr(api, "client_key", None) != current_key:
+                api.client_key = current_key
+                applied.append(name + ":credentials")
+        return applied
+
+    def _restart_gateway_clients(self) -> list[str]:
+        """gateway_url 变更后重启仍持有旧地址的常驻客户端（channel/model_sync/notifications）。"""
+        applied: list[str] = []
+        plan = (
+            ("channel", self._channel_thread, self._channel_wanted,
+             self._stop_channel, self._start_channel),
+            ("model_sync", self._model_sync_thread,
+             lambda: model_sync_enabled(self.config),
+             self._stop_model_sync, self._start_model_sync),
+            ("notifications", self._notifications_thread,
+             lambda: notifications_enabled(self.config),
+             self._stop_notifications, self._start_notifications),
+        )
+        for name, thread, wanted, stopper, starter in plan:
+            running = self._subsystem_running(name)
+            if running:
+                stopper()
+                if wanted():
+                    starter()
+                    applied.append(name + ":restarted")
+                else:
+                    applied.append(name + ":stopped")
+            elif thread is not None and wanted():
+                starter()
+                applied.append(name + ":restarted")
+        return applied
+
+    def _sync_reloaded_credentials(self, notes: list[str]) -> list[str]:
+        """把磁盘上可能已被 CLI 改写的凭据同步到 daemon 内存（含常驻子系统）。"""
+        applied: list[str] = []
+        try:
+            current_key = self.credentials.client_key()
+            changed = False
+            if (self.api is not None and current_key
+                    and getattr(self.api, "client_key", None) != current_key):
+                self.api.client_key = current_key
+                applied.append("credentials:client_key")
+                changed = True
+            for client in (self._channel, self._model_sync, self._notifications):
+                api = getattr(client, "api", None)
+                if (api is not None and current_key
+                        and getattr(api, "client_key", None) != current_key):
+                    changed = True
+            if changed:
+                applied.extend(self._refresh_subsystem_credentials(current_key))
+            provider_key = self.credentials.provider_signing_key()
+            if provider_key != self.factory.provider_key:
+                self.factory = ReceiptFactory(provider_key, clock=self._now)
+                applied.append("credentials:signing_key")
+        except Exception as exc:                           # pragma: no cover - 防御
+            notes.append("凭据刷新失败：" + (str(exc) or type(exc).__name__))
+        return applied
+
+    def _apply_subsystem_toggles(self, fresh: ClientConfig,
+                                 previous: ClientConfig | None = None) -> list[str]:
         """开关变了就起停对应线程；**不碰**在途请求、状态机、收据缓冲。"""
         applied: list[str] = []
         # 通道的「该不该开」不只看本地开关：服务端心跳可以要求通道（P4 落点 B），
@@ -815,7 +897,7 @@ class Daemon:
                 # S3 建议价同步：开关热切换，失败只保留旧缓存
                 ("pricing_sync", pricing_sync_enabled,
                  self._start_pricing_sync, self._stop_pricing_sync))
-        was = self.config
+        was = previous if previous is not None else self.config
         for name, enabled, starter, stopper in plan:
             before, after = bool(enabled(was)), bool(enabled(fresh))
             if before == after:
@@ -879,6 +961,9 @@ class Daemon:
                 self._stop_pricing_sync()
                 self._start_pricing_sync()
                 applied.append("pricing_sync:restarted")
+            # channel / model_sync / notifications 同样各自持有旧地址的 NodeApi：
+            # 必须重启（或用新地址重建），否则会一直打旧网关。
+            applied.extend(self._restart_gateway_clients())
             notes.append("服务端地址已切换；下次心跳起走新地址")
             applied.append("gateway_url")
         if "log_level" in changed:
@@ -901,16 +986,9 @@ class Daemon:
         self.upstreams = UpstreamManager(self.store, self.credentials, http=self.http)
         upstream_count = len(self.upstreams.list())
         # 凭据文件可能被 `djb auth --recover/--pair/--set-key` 跨进程改写：
-        # 重载时同步 client_key，避免运行中的 daemon 继续用已撤销/旧密钥。
-        try:
-            current_key = self.credentials.client_key()
-            if (self.api is not None and current_key
-                    and getattr(self.api, "client_key", None) != current_key):
-                self.api.client_key = current_key
-                applied.append("credentials:client_key")
-        except Exception as exc:                           # pragma: no cover - 防御
-            notes.append("凭据刷新失败：" + (str(exc) or type(exc).__name__))
-        applied.extend(self._apply_subsystem_toggles(fresh))
+        # 重载时同步 client_key（含 channel/model_sync/notifications）与签名工厂。
+        applied.extend(self._sync_reloaded_credentials(notes))
+        applied.extend(self._apply_subsystem_toggles(fresh, previous))
         self._reload_count += 1
         fingerprint = sha256_hex(json.dumps(fresh.to_dict(), sort_keys=True,
                                             ensure_ascii=False))[:16]
