@@ -1031,14 +1031,16 @@ def _overview_bind_text(bound: bool | None) -> tuple[str, str]:
 
 
 def _overview_accept_text(snapshot: Snapshot, bound: bool | None) -> tuple[str, str]:
-    """接单一句话：未绑定时云端不会派单，不许写「运行中」。
+    """接单一句话：未绑定或绑定状态未知时云端不会派单，不许写「运行中」。
 
     沿用 F50/F50b 口径（不因 V5 换皮回退）：
+    * 只有 ``bound is True``（明确已绑定）才允许展示 daemon 的接单态；绑定未知
+      （例如 access 读取失败）不能拿 ``status.state=online`` 冒充「运行中」；
     * ``accepting`` 读不到 → 写「接单未确认」，不许写成「不接新任务」；
     * 云端 ``accepting=False`` 而本机 online → 两个事实都写出来，不挑一边；
     * 心跳时间戳是 UTC → 经 ``_local_time`` 转本地再取 HH:MM。
     """
-    if bound is False:
+    if bound is not True:
         return "— 未在接单", "muted"
     status = _section(snapshot, "status")
     yield_state = _section(snapshot, "yield")
@@ -1090,8 +1092,10 @@ def _overview_resource(snapshot: Snapshot) -> str:
     util = _seconds(device.get("utilization_pct"))
     memory = "—"
     if device.get("memory_used_mb") is not None and device.get("memory_total_mb") is not None:
-        memory = (_gigabytes(device.get("memory_used_mb")) + "/"
-                  + _gigabytes(device.get("memory_total_mb"), digits=0) + " GB")
+        used_gb = _gigabytes(device.get("memory_used_mb"))
+        total_gb = _gigabytes(device.get("memory_total_mb"), digits=0)
+        if used_gb != "—" and total_gb != "—":
+            memory = used_gb + "/" + total_gb + " GB"
     load = bench.get("cpu_load_1m")
     parts = [
         ("GPU " + str(util) + "%") if util is not None else "GPU —",
@@ -1232,23 +1236,22 @@ def _rail(snapshot: Snapshot) -> tuple[RailCard, ...]:
                      foot="绑定 / 收款在「账户与安全」；价格 / 凭证在「本机设置」。")
     daily = _token_plan_usage(plan, "daily") if snapshot.ok("token_plan") else {}
     today_tokens = _seconds(daily.get("used")) if daily else None
+    daily_cap = _seconds(limits.get("daily_tokens"))
     throttle_rows = (
         ("并发上限", "—" if limits.get("concurrent") is None
                     else _num(limits.get("concurrent")) + " 路", "default"),
-        ("每日 tokens 上限", "—" if limits.get("daily_tokens") in (None, 0)
-                            else f"{_seconds(limits.get('daily_tokens')):,}", "default"),
+        ("每日 tokens 上限", "—" if daily_cap in (None, 0) else f"{daily_cap:,}", "default"),
         ("暂停方式", YIELD_MODE_SUMMARY.get(str(yield_state.get("mode") or ""),
                                             str(yield_state.get("mode") or "未设置")), "muted"),
     )
-    daily_cap = limits.get("daily_tokens")
     used_today = today_tokens
     ratio = None
-    if _is_number(daily_cap) and float(daily_cap) > 0 and used_today is not None:
+    if daily_cap and daily_cap > 0 and used_today is not None:
         ratio = min(1.0, float(used_today) / float(daily_cap))
     progress = None
     if ratio is not None:
         progress = ("今日 tokens 已用", ratio,
-                    f"{used_today:,} / {int(float(daily_cap)):,}（{ratio * 100:.0f}%）")
+                    f"{used_today:,} / {daily_cap:,}（{ratio * 100:.0f}%）")
     throttle = RailCard(kicker="自动暂停", title="自动暂停",
                         badge="生效中" if yield_state.get("yield_enabled") else "已关闭",
                         badge_tone="mint" if yield_state.get("yield_enabled") else "muted",
@@ -1274,10 +1277,8 @@ def _overview(snapshot: Snapshot) -> View:
         ("已绑定", "mint") if bound_ok is True else
         ("未绑定", "amber") if bound_ok is False else
         ("未知", "muted"))
-    count_text = (str(len(receipts.get("rows") or ())) + " 张")
-    count_text = (count_text if snapshot.ok("receipts") else "—")
     receipt_rows = _receipt_rows(receipts.get("rows"))
-    raw_rows = [row for row in (receipts.get("rows") or ()) if isinstance(row, Mapping)]
+    count_text = ((str(len(receipt_rows)) + " 张") if snapshot.ok("receipts") else "—")
     # 「最近收据」按时间倒序取最新几条（列表语义；不改任何字段与口径）
     recent = list(reversed(receipt_rows))[:5]
     recent3 = list(reversed(receipt_rows))[:3]

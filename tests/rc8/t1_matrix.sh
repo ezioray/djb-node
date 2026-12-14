@@ -14,7 +14,18 @@
 set -u
 
 WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-PKG_DIR="${DJB_PKG_DIR:-$(cd "$WS/../../../ops/rc/artifacts/downloads" 2>/dev/null && pwd)}"
+_find_pkg_dir() {
+  _d="$WS"
+  while [ -n "$_d" ] && [ "$_d" != "/" ]; do
+    if [ -d "$_d/ops/rc/artifacts/downloads" ]; then
+      (cd "$_d/ops/rc/artifacts/downloads" && pwd)
+      return 0
+    fi
+    _d=$(dirname "$_d")
+  done
+  return 1
+}
+PKG_DIR="${DJB_PKG_DIR:-$(_find_pkg_dir || true)}"
 DISTROS="ubuntu:22.04 ubuntu:24.04 debian:12 rockylinux:9"
 KINDS="consumer machine-room official-supply"
 LANE=l0

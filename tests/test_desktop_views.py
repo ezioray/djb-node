@@ -1870,6 +1870,7 @@ def test_overview_recent_receipts_says_empty_once():
 def test_overview_surfaces_cloud_local_disagreement():
     """F50：云端 accepting=False 而本机 online 时，卡片不许只挑一边说。"""
     section = {"status": {"state": "online"},
+               "access": {"binding": {"state": "bound", "bound": True, "node_id": "n1"}},
                "yield": {"mode": "auto", "accepting": False}}
     text = vw.build_view("overview", ds.Snapshot(section)).plain_text()
     assert "运行中" in text and "云端标记不接新任务" in text
@@ -1877,7 +1878,9 @@ def test_overview_surfaces_cloud_local_disagreement():
 
 def test_overview_does_not_claim_paused_when_accepting_unknown():
     """F50 更正：accepting 读不到（None）时不许说「不接新任务」，state=online 更不许自相矛盾。"""
-    section = {"status": {"state": "online"}, "yield": {"mode": "auto", "accepting": None}}
+    section = {"status": {"state": "online"},
+               "access": {"binding": {"state": "bound", "bound": True, "node_id": "n1"}},
+               "yield": {"mode": "auto", "accepting": None}}
     text = vw.build_view("overview", ds.Snapshot(section)).plain_text()
     assert "运行中" in text
     assert "不接新任务" not in text
@@ -1890,6 +1893,7 @@ def test_overview_shows_heartbeat_time_in_local_clock():
 
     stamp = "2026-11-24T03:59:12.123456Z"
     section = {"status": {"state": "online"},
+               "access": {"binding": {"state": "bound", "bound": True, "node_id": "n1"}},
                "yield": {"mode": "auto", "accepting": True, "accepting_source": "heartbeat",
                          "heartbeat_at": stamp}}
     text = vw.build_view("overview", ds.Snapshot(section)).plain_text()

@@ -30,7 +30,18 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$PKG" ]; then
   WS=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-  PKG=$(ls -1 "$WS/../../../ops/rc/artifacts/downloads"/djb-node-*-linux-x64-src.tar.gz 2>/dev/null | tail -1)
+  _d="$WS"
+  while [ -n "$_d" ] && [ "$_d" != "/" ]; do
+    if [ -d "$_d/ops/rc/artifacts/downloads" ]; then
+      PKG_DIR="${DJB_PKG_DIR:-$_d/ops/rc/artifacts/downloads}"
+      PKG=$(ls -1 "$PKG_DIR"/djb-node-*-linux-x64-src.tar.gz 2>/dev/null | tail -1)
+      break
+    fi
+    _d=$(dirname "$_d")
+  done
+  if [ -n "${DJB_PKG_DIR:-}" ]; then
+    PKG=$(ls -1 "$DJB_PKG_DIR"/djb-node-*-linux-x64-src.tar.gz 2>/dev/null | tail -1)
+  fi
 fi
 [ -f "$PKG" ] || { echo "缺少 --pkg（源码包 tar.gz）" >&2; exit 2; }
 

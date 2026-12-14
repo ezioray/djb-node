@@ -180,6 +180,23 @@ def test_hero_unknown_binding_never_pretends_to_be_bound_or_unbound():
     assert "登录后再看" in hero.hint
 
 
+def test_unknown_binding_with_online_status_never_claims_accepting():
+    """access 不可用（绑定未知）时，即使 daemon 报 online 也不能说「运行中」。"""
+    status = dict(demo_snapshot().sections["status"])
+    status["state"] = "online"
+    yield_state = {"mode": "auto", "accepting": True}
+    view = overview(patched(access=ds.Unavailable("测试：access 未接线"), status=status,
+                            **{"yield": yield_state}))
+    shared = view.cards[0]
+    assert shared.value == "未知" and shared.tone == "muted"
+    assert "接单 — 未在接单" in shared.meta
+    rows = rail_rows(view.rail[0])
+    assert rows["绑定"] == ("— 未知", "muted")
+    assert rows["接单"] == ("— 未在接单", "muted")
+    text = view.plain_text()
+    assert "运行中" not in text
+
+
 def test_hero_runtime_is_unavailable_rather_than_invented():
     """本机数据源还没有 uptime 字段：运行时长只能是「—」，不许编一个（也不画在首屏）。"""
     assert overview().hero.runtime == "—"
@@ -308,6 +325,20 @@ def test_cards_handle_an_unbound_empty_node_without_inventing_numbers():
     assert "— 未在接单" in shared.meta
     assert today.value == "—" and "今日共享 —" in today.meta
     assert recent.value == "0 张" and recent.meta == "完成后自动生成"
+
+
+def test_malformed_limits_gpu_memory_and_receipt_rows_do_not_crash_or_lie():
+    """畸形快照：非法上限/显存不抛 TypeError；非 Mapping 收据行不计入张数。"""
+    plan = copy.deepcopy(demo_snapshot().sections["token_plan"])
+    plan["limits"]["daily_tokens"] = "不是数字"
+    gpu = copy.deepcopy(demo_snapshot().sections["gpu"])
+    gpu["devices"][0]["memory_used_mb"] = "bad"
+    rows = {"rows": [{"receipt_id": "r1", "state": "accepted"}, "garbage-row"]}
+    view = overview(patched(token_plan=plan, gpu=gpu, receipts=rows))
+    assert view.cards[2].value == "1 张"
+    assert rail_rows(view.rail[2])["每日 tokens 上限"] == ("—", "default")
+    resource = rail_rows(view.rail[0])["资源"][0]
+    assert "显存 —" in resource and "—/— GB" not in resource
 
 
 # ─────────────────────────────────────────────────────────── 右栏三张卡

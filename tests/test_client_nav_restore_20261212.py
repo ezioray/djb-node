@@ -29,7 +29,7 @@ TITLES = {
 }
 EXPECTED_TITLES = tuple(TITLES[key] for key in EXPECTED)
 
-DESIGN = Path(__file__).resolve().parents[5] / "reports" / "TOKENPLAN-UX-20261211" / "design" / "v3" / "main.html"
+DESIGN = Path(__file__).resolve().parents[4] / "reports" / "TOKENPLAN-UX-20261211" / "design" / "v3" / "main.html"
 
 
 def test_flat_order_matches_the_a2_contract():
