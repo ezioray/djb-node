@@ -16610,6 +16610,12 @@ components:
         server_time:
           type: string
           format: date-time
+        client_key:
+          type: string
+          description: 节点客户端密钥明文（仅首次注册或同指纹恢复/配对响应返回一次；pair 与幂等重放不返回明文）。
+        signing_secret:
+          type: string
+          description: 节点供方签名密钥明文（= 由 node_id 派生的 HMAC 密钥；仅随 client_key 一起返回一次，不落日志/幂等明文表；缺失主密钥时注册 fail-closed）。
     TokenRoutePHist:
       type: object
       additionalProperties: true
