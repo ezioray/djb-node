@@ -286,6 +286,8 @@ class Daemon:
         self._channel: ChannelClient | None = None
         self._channel_thread: threading.Thread | None = None
         self._channel_stop: threading.Event | None = None
+        # 同一 client_key 连续 401/403 时 watchdog 的退避窗口；换 key 立即可恢复。
+        self._channel_auth_backoff: tuple[str, datetime] | None = None
         # P4 落点 B：服务端心跳协商 channel_required。落盘（store kv）而不是只留内存
         # —— 进程重启后服务端的要求依然成立。
         self._channel_required = self._load_channel_required()
@@ -888,12 +890,41 @@ class Daemon:
             elif name == "quotes" and quotes_enabled(self.config):
                 self._start_quotes()
 
-    def _ensure_channel_running(self) -> bool:
+    def _ensure_channel_running(self, moment: datetime | None = None) -> bool:
         """tick watchdog：通道该工作但线程已退出/从未起时自愈（凭据 401 竞态兜底）。"""
         if not self._started or not self._channel_wanted():
             return False
-        if self._subsystem_running("channel"):
+        current_key = self.credentials.client_key()
+        if not current_key:
             return False
+        if self._subsystem_running("channel"):
+            self._channel_auth_backoff = None
+            return False
+        failed_key = None
+        channel = self._channel
+        getter = getattr(channel, "auth_failed_key", None)
+        if callable(getter):
+            try:
+                failed_key = getter()
+            except Exception:                              # pragma: no cover - 防御
+                failed_key = None
+        if failed_key and failed_key == current_key:
+            now = moment or self._now()
+            backoff = getattr(self, "_channel_auth_backoff", None)
+            if (not isinstance(backoff, tuple) or len(backoff) != 2
+                    or backoff[0] != current_key):
+                delay = float(facts.CHANNEL_BACKOFF_S[-1])
+                self._channel_auth_backoff = (
+                    current_key, now + timedelta(seconds=delay))
+                event("channel.watchdog_backoff", retry_in_s=delay,
+                      reason="auth_failed")
+                return False
+            if now < backoff[1]:
+                return False
+            # 退避窗口到达：允许一次重试；若新线程再次 401 会重新进入退避。
+            self._start_channel()
+            return True
+        self._channel_auth_backoff = None
         self._start_channel()
         return True
 
@@ -1114,8 +1145,11 @@ class Daemon:
         """通道该工作时起线程（本地开关 or 服务端要求）；显式关闭时不创建任何线程。"""
         if not self._channel_wanted():
             return
+        if not self.credentials.client_key():
+            return
         if self._channel_thread is not None and self._channel_thread.is_alive():
             return
+        self._channel_auth_backoff = None
         api = self._api_factory(self.config.gateway_url, self.credentials.client_key())
         self._channel_stop = threading.Event()
         self._channel = ChannelClient(self.paths, self.config, self.credentials,
@@ -1491,7 +1525,7 @@ class Daemon:
             return {"stopped": True}
         self._consume_reload_flag()                 # F14：SIGHUP 置位 → 主循环里加载
         self._ensure_subsystem_restarts()            # gateway reload 旧线程退出后补起
-        self._ensure_channel_running()               # 通道线程意外退出/401 竞态自愈
+        self._ensure_channel_running(moment)         # 通道线程意外退出/401 竞态自愈
         if self.api is None:
             self.api = self._api_factory(self.config.gateway_url,
                                          self.credentials.client_key())
