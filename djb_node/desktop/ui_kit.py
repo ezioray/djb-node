@@ -133,11 +133,29 @@ class Fonts:
         # 族名探测：平台链 → 系统实际装了什么（可证伪，见 ui_geom.pick_sans_family）
         self.sans_family = ui_geom.pick_sans_family(self.families, self.platform)
         self.mono_family = ui_geom.pick_mono_family(self.families, self.platform)
+        # Tk 的 families() 会同时列出别名与真实族名（如 avant garde gothic →
+        # URW Gothic L、courier → Nimbus Mono L）。Tk 建字体时按别名解析到真实族，
+        # Font.actual("family") 报的是真实族名；这里先把选中的族名规范到 Tk
+        # 实际会报的那个名字，避免「配置写别名、实际报真名」的假不一致。
+        self.sans_family = self._canonical_family(self.sans_family)
+        self.mono_family = self._canonical_family(self.mono_family)
         self._cache: dict[tuple[str, int, str, str], Any] = {}
         # 角色字体一次建好：改字号只改 ROLE_FONTS 一处
         self.named: dict[str, Any] = {}
         for role, (kind, px, bold) in self.ROLE_FONTS.items():
             self.named[role] = self._build(self.NAMES[role], kind, px, bold)
+
+    def _canonical_family(self, family: str) -> str:
+        """把族名规范到 Tk 实际解析出的族名（仅在它在 families() 列表里时替换）。"""
+        try:
+            actual = str(tkfont.Font(root=self.root, family=family, size=-13).actual("family"))
+        except Exception:                       # pragma: no cover - 无字库/假 root
+            return family
+        if not actual or actual.casefold() == family.casefold():
+            return family
+        by_case = {str(name).casefold(): str(name) for name in self.families
+                   if str(name).strip()}
+        return by_case.get(actual.casefold(), family)
 
     # ── 取字体
     def px(self, value: float) -> int:

@@ -2010,14 +2010,18 @@ def cmd_bid(args: argparse.Namespace) -> int:
             saved = book.set_price(args.model, args.min_price)
         except ValueError as exc:
             raise UsageError(str(exc)) from None
+        fee_bps, fee_mode, fee_source = facts.read_fee_snapshot(store)
+        source_note = ("" if fee_source == facts.SERVICE_FEE_SOURCE
+                       else "，当前服务端快照=" + fee_source)
         payload = {"model": args.model, "min_price": saved, "mode": book.mode_of(args.model),
-                   "fee_bps": facts.SERVICE_FEE_BPS,
-                   "customer_pay_example": facts.customer_pay_text(saved)}
+                   "fee_bps": fee_bps, "fee_mode": fee_mode,
+                   "customer_pay_example": facts.customer_pay_text(saved, fee_bps=fee_bps)}
         _emit(payload, as_json=_json_flag(args), text=lambda v: (
             "已保存「" + v["model"] + "」最低价 " + v["min_price"] + " USD / 百万 token"
             + "（成交规则：低于此价不成交，高于时按最优价成交）\n"
-            + "平台服务费 " + format(facts.service_fee_percent(), "g") + "%："
-            + "客户实付约 " + v["customer_pay_example"] + "（费率以成交时服务端快照为准）"
+            + "平台服务费 " + format(facts.service_fee_percent(fee_bps), "g") + "%："
+            + "客户实付约 " + v["customer_pay_example"] + "（费率以成交时服务端快照为准"
+            + source_note + "）"
             + "\n（只在本机账本，未上报）"))
         return 0
     if action == "remove":
@@ -2028,7 +2032,8 @@ def cmd_bid(args: argparse.Namespace) -> int:
         return 0
     rows = [{"model": model, "min_price": item["min_price"], "mode": book.mode_of(model)}
             for model, item in sorted(book.load().items())]
-    _emit({"bids": rows, "count": len(rows), "fee_bps": facts.SERVICE_FEE_BPS},
+    fee_bps, _fee_mode, _fee_source = facts.read_fee_snapshot(store)
+    _emit({"bids": rows, "count": len(rows), "fee_bps": fee_bps},
           as_json=_json_flag(args),
           text=lambda v: ("\n".join(item["model"] + "  ≥ " + item["min_price"]
                                     + "  (" + item["mode"] + ")" for item in v["bids"])
@@ -2391,6 +2396,7 @@ def cmd_quotes(args: argparse.Namespace) -> int:
     api = NodeApi(config.gateway_url, client_key=credentials.require_client_key(),
                   http=HttpClient(timeout=20.0))
     result = quotes_mod.publish(api, plan.rows, node_id=credentials.node_id() or None)
+    quotes_mod.remember_fee_snapshot(store, result)
     payload = dict(plan.to_dict())
     payload["result"] = result.to_dict()
     payload["dry_run"] = False

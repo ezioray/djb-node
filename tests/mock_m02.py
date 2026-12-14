@@ -78,6 +78,9 @@ class MockServer:
         # R8（F1）：注册响应里的节点身份（默认与既有用例一致；恢复用例可换值验证「身份变化」）
         self.register_node_id = NODE_ID
         self.register_client_key = CLIENT_KEY
+        # W3 0.7.4：注册响应可带节点供方签名密钥（= 云端 derive_secret(node_id)）；
+        # 默认 None 模拟旧云端（客户端保留旧随机 key 并记 warning）。
+        self.register_signing_secret: str | None = None
         # R8（F1）：绑定/轮换前先吃 401 client_key_revoked 的次数（模拟网页端刚解绑）
         self.binding_revoked_count = 0
         self.pair_revoked_count = 0
@@ -229,6 +232,8 @@ class MockServer:
                                "server_time": _iso_now()}
                     if outer.register_returns_key:
                         payload["client_key"] = outer.register_client_key
+                    if outer.register_returns_key and outer.register_signing_secret:
+                        payload["signing_secret"] = outer.register_signing_secret
                     self._json(201, payload)
                     return
                 if path == "/api/v1/node/pair":

@@ -1,0 +1,573 @@
+# SPDX-License-Identifier: Apache-2.0
+"""W3 · 客户端 0.7.4 离线回归（CR-20261215-TONIGHT-DEV）。
+
+覆盖：Token Plan 向导自动步骤 / 收据节点签名密钥与本机 HMAC 复算 / accepted 本地
+副本保留与旧库迁移 diff=0 / 费率快照提示 / 版本号。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from djb_node import crypto, facts, quotes as quotes_mod
+from djb_node.config import Paths
+from djb_node.crypto import new_key
+from djb_node.errors import AuthError
+from djb_node.outbox import SealedReceiptBuffer, signature
+from djb_node.secure import CredentialStore
+from djb_node.store import SCHEMA_VERSION, Store
+
+
+class _Store:
+    def __init__(self) -> None:
+        self.kv: dict[str, object] = {}
+
+    def get_kv(self, key, default=None):
+        return self.kv.get(key, default)
+
+    def set_kv(self, key, value):
+        self.kv[key] = value
+
+
+# ─────────────────────────────────────────────── Token Plan 向导（自动步骤）
+def test_wizard_recommended_step_math():
+    from djb_node.desktop.views import _recommend_token_plan_step
+
+    assert _recommend_token_plan_step(
+        retired=False, bound=False, has_upstream=False, connectivity_ok=False,
+        row_count=0, priced=0) == 1
+    assert _recommend_token_plan_step(
+        retired=False, bound=True, has_upstream=False, connectivity_ok=False,
+        row_count=0, priced=0) == 2
+    assert _recommend_token_plan_step(
+        retired=False, bound=True, has_upstream=True, connectivity_ok=True,
+        row_count=0, priced=0) == 3
+    assert _recommend_token_plan_step(
+        retired=False, bound=True, has_upstream=True, connectivity_ok=True,
+        row_count=2, priced=1) == 4
+    assert _recommend_token_plan_step(
+        retired=False, bound=True, has_upstream=True, connectivity_ok=True,
+        row_count=2, priced=2) == 5
+    # 清退优先回绑定/恢复入口
+    assert _recommend_token_plan_step(
+        retired=True, bound=True, has_upstream=True, connectivity_ok=True,
+        row_count=2, priced=2) == 1
+
+
+def test_wizard_manual_step_is_temporary_and_show_all_does_not_lock():
+    from djb_node.desktop import views as vw
+    from tests.test_tokenplan_ui_v2_20261211 import _snapshot
+
+    # 未绑定：默认按推荐步落到第 1 步
+    view = vw._token_plan(_snapshot(bound=False, ui_v2=True, step=0,
+                                    step_explicit=False))
+    field = next(f for f in view.fields if f.key == "wizard_step")
+    assert field.value == "第 1 / 5 步 · 绑定电脑"
+    assert "推荐步骤" in field.hint
+
+    # 手动看第 4 步只是临时屏，仍有 1 主 1 次
+    manual = vw._token_plan(_snapshot(step=4, step_explicit=True))
+    field4 = next(f for f in manual.fields if f.key == "wizard_step")
+    assert field4.value == "第 4 / 5 步 · 设置价格"
+    assert "完成后会自动回到推荐步骤" in field4.hint
+    core = [a for a in manual.actions if a.group == "当前步骤"]
+    assert [a.key for a in core] == ["token_plan.save_price", "token_plan.preview_report"]
+    assert [a.primary for a in core] == [True, False]
+
+    # 「显示全部」展开完整页面，但不锁推荐步
+    show_all = vw._token_plan(_snapshot(show_all=True, step=0, step_explicit=False))
+    keys = {f.key for f in show_all.fields}
+    assert {"wizard_step", "protocol", "upstream_secret", "min_price"} <= keys
+    sf = next(f for f in show_all.fields if f.key == "wizard_step")
+    assert sf.value == "全部步骤"
+    assert "完成后会自动回到推荐步骤" in sf.hint
+
+
+def test_controller_business_success_resumes_auto_step():
+    from djb_node.desktop.controller import DesktopController
+
+    store = _Store()
+
+    class _Src:
+        _home = None
+
+        def __init__(self):
+            self._store = store
+
+        def snapshot(self, sections=None):
+            raise RuntimeError("本测试只测动作状态")
+
+    source = _Src()
+    controller = DesktopController(source)
+    source.bids_store = lambda: store
+    # 手动锁在第 4 步
+    assert controller.action("token_plan.step_4").ok is True
+    assert controller.token_plan_step == 4 and controller.token_plan_step_explicit is True
+    # 业务成功：保存报价后解除手动锁，交回推荐步
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller.set_draft("min_price", "0.35")
+    result = controller.action("token_plan.save_price", confirm=lambda _t: True)
+    assert result.ok is True
+    assert controller.token_plan_step == 0
+    assert controller.token_plan_step_explicit is False
+    assert controller.token_plan_show_all is False
+    # 「显示全部」也不锁：不置 explicit
+    assert controller.action("token_plan.step_all").ok is True
+    assert controller.token_plan_show_all is True
+    assert controller.token_plan_step_explicit is False
+
+
+# ─────────────────────────────────────────────── 收据签名密钥统一
+def test_secure_stores_node_signing_secret_without_leaking(tmp_path):
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    cred = CredentialStore(paths)
+    secret = "ab" * 32
+    cred.set_node("node-1", "ck_test", signing_secret=secret)
+    assert cred.provider_signing_secret() == secret
+    assert cred.provider_signing_key() == secret.encode("utf-8")
+    key, source = cred.provider_signing_key_info()
+    assert key == secret.encode("utf-8") and source == "node"
+    info = cred.describe()
+    assert info["provider_signing_key"] is True
+    assert info["provider_signing_key_source"] == "node"
+    assert secret not in json.dumps(info, ensure_ascii=False)
+    if os.name != "nt":
+        assert (os.stat(paths.credentials_file).st_mode & 0o777) == 0o600
+    with pytest.raises(AuthError):
+        cred.set_node("node-1", "ck_test", signing_secret="")
+    cred.clear_node()
+    assert cred.provider_signing_secret() is None
+
+
+def test_legacy_local_provider_key_is_reported_as_local(tmp_path):
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    cred = CredentialStore(paths)
+    key = cred.provider_signing_key()
+    assert len(key) == 32
+    got, source = cred.provider_signing_key_info()
+    assert got == key and source == "local"
+    assert cred.describe()["provider_signing_key_source"] == "local"
+
+
+def test_daemon_register_persists_signing_secret_and_rebuilds_factory(
+        paths, store, credentials, mock, clock):
+    from tests.test_daemon import _add_upstream, _daemon
+
+    secret = "cd" * 32
+    mock.register_signing_secret = secret
+    _add_upstream(store, mock)
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        assert credentials.provider_signing_secret() == secret
+        assert credentials.provider_signing_key() == secret.encode("utf-8")
+        assert daemon.factory.provider_key == secret.encode("utf-8")
+        info = credentials.describe()
+        assert info["provider_signing_key_source"] == "node"
+        assert secret not in json.dumps(info, ensure_ascii=False)
+    finally:
+        daemon.stop()
+
+
+def test_daemon_register_without_signing_secret_keeps_legacy_key_warning(
+        paths, store, credentials, mock, clock):
+    from tests.test_daemon import _add_upstream, _daemon
+
+    mock.register_signing_secret = None
+    _add_upstream(store, mock)
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.start()
+    try:
+        assert credentials.provider_signing_secret() is None
+        key = daemon.factory.provider_key
+        assert len(key) == 32
+        assert credentials.provider_signing_key_info()[1] == "local"
+    finally:
+        daemon.stop()
+
+
+# ─────────────────────────────────────────────── accepted 保留本地副本 + 迁移
+def test_accepted_receipt_retains_local_copy_and_is_not_pending(store, clock):
+    buffer = SealedReceiptBuffer(store, new_key(), now=clock)
+    receipt = _sample_receipt()
+    assert buffer.enqueue(receipt) is True
+    assert buffer.ack([receipt["receipt_id"]]) == 1
+    assert buffer.count() == 0
+    assert buffer.pending(now=clock()) == []
+    assert buffer.get(receipt["receipt_id"]) == receipt
+    rows = store.receipts()
+    assert len(rows) == 1 and rows[0].acked is True
+    assert store.receipt_count() == 0
+    assert store.receipt_count(include_acked=True) == 1
+    assert store.oldest_receipt_at() is None
+    assert store.stale_receipt_count() == 0
+    assert buffer.age_of_oldest_s(now=clock()) == 0
+    assert not buffer.must_stop_accepting(now=clock())
+    # 超期清理只清未 ack 的；已受理副本保留（不会再次误报 no_local）
+    from datetime import datetime, timezone
+    later = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    assert store.purge_receipts_older_than(later) == []
+    assert buffer.get(receipt["receipt_id"]) == receipt
+
+
+def test_ack_upgrade_adds_only_acked_column_and_preserves_rows(tmp_path):
+    """0.7.4 迁移证据：旧 v4 库打开后仅多一列 `acked=0`，行内容/摘要/版本号全不变。"""
+    home = tmp_path / "migration"
+    home.mkdir()
+    paths = Paths(str(home))
+    paths.prepare()
+    store = Store.create(paths.db_file, version="0.1.0")
+    key = new_key()
+    buffer = SealedReceiptBuffer(store, key)
+    receipt = _sample_receipt()
+    buffer.enqueue(receipt)
+    before_rows = store.connect().execute(
+        "SELECT receipt_id, sealed, buffered_at, attempts, next_attempt_at,"
+        " last_error, stale FROM receipts ORDER BY receipt_id").fetchall()
+    before_payload = [tuple(row) for row in before_rows]
+    store.close()
+    # 还原成 0.7.3 的 v4 表形状（无 acked 列）
+    connection = sqlite3.connect(paths.db_file)
+    try:
+        connection.execute("ALTER TABLE receipts DROP COLUMN acked")
+        connection.execute("PRAGMA user_version = 4")
+        connection.commit()
+        cols_before = [row[1] for row in
+                       connection.execute("PRAGMA table_info(receipts)").fetchall()]
+    finally:
+        connection.close()
+    assert "acked" not in cols_before
+
+    reopened = Store(paths.db_file)
+    try:
+        reopened.connect()
+        cols_after = [row[1] for row in opened_columns(paths.db_file)]
+        assert cols_after == cols_before + ["acked"]
+        assert SCHEMA_VERSION == 4
+        connection = sqlite3.connect(paths.db_file)
+        try:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            after = connection.execute(
+                "SELECT receipt_id, sealed, buffered_at, attempts, next_attempt_at,"
+                " last_error, stale, acked FROM receipts ORDER BY receipt_id").fetchall()
+        finally:
+            connection.close()
+        assert len(after) == len(before_payload) == 1
+        assert tuple(after[0][:7]) == before_payload[0]      # 非增量列逐字节一致
+        assert after[0][7] == 0
+        # 密封内容仍可解密，语义未变
+        decrypted = json.loads(crypto.open_sealed(key, after[0][1]).decode("utf-8"))
+        assert decrypted == receipt
+    finally:
+        reopened.close()
+    # 幂等：再次打开不报错、不再改结构
+    reopened2 = Store(paths.db_file)
+    try:
+        reopened2.connect()
+        assert len(opened_columns(paths.db_file)) == len(cols_after)
+    finally:
+        reopened2.close()
+
+
+def opened_columns(db_file):
+    connection = sqlite3.connect(db_file)
+    try:
+        return connection.execute("PRAGMA table_info(receipts)").fetchall()
+    finally:
+        connection.close()
+
+
+def test_ack_upgrade_idempotent_with_real_key(tmp_path):
+    """迁移可重复打开（幂等）：同一份带 key 的旧库连续打开两次都只补一列。"""
+    home = tmp_path / "migration2"
+    home.mkdir()
+    paths = Paths(str(home))
+    paths.prepare()
+    store = Store.create(paths.db_file, version="0.1.0")
+    key = new_key()
+    buffer = SealedReceiptBuffer(store, key)
+    receipt = _sample_receipt()
+    buffer.enqueue(receipt)
+    store.close()
+    connection = sqlite3.connect(paths.db_file)
+    try:
+        connection.execute("ALTER TABLE receipts DROP COLUMN acked")
+        connection.execute("PRAGMA user_version = 4")
+        connection.commit()
+    finally:
+        connection.close()
+    for _ in range(2):
+        reopened = Store(paths.db_file)
+        try:
+            reopened.connect()
+            assert "acked" in [row[1] for row in opened_columns(paths.db_file)]
+            assert reopened.receipts()[0].acked is False
+            opened = SealedReceiptBuffer(reopened, key).get(receipt["receipt_id"])
+            assert opened == receipt
+        finally:
+            reopened.close()
+
+
+# ─────────────────────────────────────────────── 收据校验（本机 HMAC / W4 字段）
+def _sample_receipt(receipt_id="r1", task_id="t1"):
+    fields = {"receipt_id": receipt_id, "task_id": task_id, "access": "A2",
+              "usage_amount": "1000", "usage_unit": "token", "price_amount": "25"}
+    return {
+        "receipt_id": receipt_id, "task_id": task_id, "access": "A2",
+        "usage": {"amount": "1000", "unit": "token"},
+        "price": {"amount": "25", "unit": "usd_minor"},
+        "sig_provider": signature(b"k" * 32, fields),
+        "sig_consumer": facts.RECEIPT_SIGNATURE_PREFIX + "c" * 64,
+        "usage_source": "client_reported",
+    }
+
+
+def _verify_controller(tmp_path, *, local, cloud, secret: str | None = None,
+                       local_key: bool = False, row=None):
+    from djb_node.desktop.controller import DesktopController
+    from djb_node.desktop.datasource import FakeDataSource
+
+    if secret is not None or local_key:
+        paths = Paths(str(tmp_path))
+        paths.prepare()
+        cred = CredentialStore(paths)
+        if secret is not None:
+            cred.set_node("node-1", "ck_test", signing_secret=secret)
+        if local_key:
+            cred.provider_signing_key()
+    sections = {"receipts": {"rows": [row or {
+        "receipt_id": "r1", "task_id": "t1", "status": "verified"}], "note": ""}}
+
+    class Source(FakeDataSource):
+        _home = str(tmp_path)
+
+        def local_receipt(self, receipt_id):
+            return local
+
+        def cloud_receipt(self, receipt_id):
+            return cloud
+
+    controller = DesktopController(Source(sections))
+    controller.select_row("receipts", "r1")
+    return controller
+
+
+def _signed_receipt_with_key(key: bytes, receipt_id="r1", task_id="t1"):
+    fields = {"receipt_id": receipt_id, "task_id": task_id, "access": "A2",
+              "usage_amount": "1000", "usage_unit": "token", "price_amount": "25"}
+    receipt = _sample_receipt(receipt_id, task_id)
+    receipt["sig_provider"] = signature(key, fields)
+    return receipt, fields
+
+
+def test_verify_local_hmac_and_cloud_w4_top_level_fields(tmp_path):
+    secret = "ab" * 32
+    key = secret.encode("utf-8")
+    receipt, fields = _signed_receipt_with_key(key)
+    cloud = {
+        "receipt_id": "r1", "state": "accepted", "task_id": "t1", "access": "A2",
+        "usage_amount": "1000", "usage_unit": "token", "price_amount": "25",
+        "sig_provider": receipt["sig_provider"], "price_micro": 25_000_000,
+        "tokens": 1000, "model": "mock", "request_id": "req-1",
+    }
+    controller = _verify_controller(tmp_path, local=receipt, cloud=cloud, secret=secret)
+    result = controller.action("receipts.verify")
+    assert result.ok is True and "已验证" in result.message
+    assert "已本机复算供方 HMAC" in result.message
+    assert "已用本机节点密钥复算云端 sig_provider 一致" in result.message
+    assert "平台/需方签名（sig_consumer）无法在本机独立验证" in result.message
+
+
+def test_verify_cloud_canonical_fields_container_supported(tmp_path):
+    secret = "ef" * 32
+    key = secret.encode("utf-8")
+    receipt, fields = _signed_receipt_with_key(key)
+    cloud = {"receipt_id": "r1", "state": "accepted",
+             "canonical_fields": dict(fields),
+             "sig_provider": receipt["sig_provider"], "signature_alg": "hmac-sha256"}
+    controller = _verify_controller(tmp_path, local=receipt, cloud=cloud, secret=secret)
+    result = controller.action("receipts.verify")
+    assert result.ok is True and "已用本机节点密钥复算云端 sig_provider 一致" in result.message
+
+
+def test_verify_detects_tampered_local_provider_signature(tmp_path):
+    secret = "12" * 32
+    receipt, _fields = _signed_receipt_with_key(b"wrong-key-" + b"x" * 22)
+    cloud = {"receipt_id": "r1", "state": "accepted"}
+    controller = _verify_controller(tmp_path, local=receipt, cloud=cloud, secret=secret)
+    result = controller.action("receipts.verify")
+    assert result.ok is False and "不一致" in result.message
+    assert "供方签名（sig_provider）" in result.message
+    assert "本机复算=" in result.message
+
+
+def test_verify_detects_tampered_cloud_provider_signature(tmp_path):
+    secret = "34" * 32
+    key = secret.encode("utf-8")
+    receipt, fields = _signed_receipt_with_key(key)
+    cloud = {"receipt_id": "r1", "state": "accepted", **fields,
+             "sig_provider": signature(b"other-key-" + b"y" * 22, fields)}
+    controller = _verify_controller(tmp_path, local=receipt, cloud=cloud, secret=secret)
+    result = controller.action("receipts.verify")
+    assert result.ok is False and "不一致" in result.message
+    assert "云端供方签名（sig_provider）" in result.message
+
+
+def test_verify_old_cloud_without_extra_fields_reports_unavailable(tmp_path):
+    secret = "56" * 32
+    key = secret.encode("utf-8")
+    receipt, _fields = _signed_receipt_with_key(key)
+    controller = _verify_controller(
+        tmp_path, local=receipt, cloud={"receipt_id": "r1", "state": "accepted"},
+        secret=secret)
+    result = controller.action("receipts.verify")
+    assert result.ok is True and "已验证" in result.message
+    assert "云端未返回规范字段/sig_provider（旧接口），无法做云端复算" in result.message
+    assert "平台/需方签名（sig_consumer）无法在本机独立验证" in result.message
+
+
+def test_verify_without_key_blocks_cloud_recompute(tmp_path):
+    receipt, fields = _signed_receipt_with_key(b"some-key-" + b"z" * 23)
+    cloud = {"receipt_id": "r1", "state": "accepted", **fields,
+             "sig_provider": receipt["sig_provider"]}
+    controller = _verify_controller(tmp_path, local=receipt, cloud=cloud)
+    result = controller.action("receipts.verify")
+    assert result.ok is False and "无法验证" in result.message
+    assert "本机没有签名密钥" in result.message
+    assert "无法复算云端供方签名（sig_provider）" in result.message
+
+
+def test_verify_warns_when_using_legacy_local_random_key(tmp_path):
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    cred = CredentialStore(paths)
+    key = cred.provider_signing_key()
+    receipt, _fields = _signed_receipt_with_key(key)
+    controller = _verify_controller(
+        tmp_path, local=receipt, cloud={"receipt_id": "r1", "state": "accepted"},
+        local_key=True)
+    result = controller.action("receipts.verify")
+    assert result.ok is True and "已验证" in result.message
+    assert "旧版本地随机签名密钥" in result.message
+
+
+# ─────────────────────────────────────────────── 费率快照提示
+def _fee_dialog(template_store=None, *, source_snapshot=None, snapshot_sections=None):
+    from djb_node.desktop.controller import DesktopController
+    from djb_node.desktop.datasource import Snapshot
+
+    seen: list[str] = []
+    holder: dict[str, object] = {"store": template_store or _Store()}
+
+    class _Src:
+        _home = None
+
+        def __init__(self):
+            self._store = holder["store"]
+
+        def snapshot(self, sections=None):
+            if snapshot_sections is not None:
+                return Snapshot(sections=snapshot_sections)
+            raise RuntimeError("本测试不取数")
+
+        def service_fee_snapshot(self):
+            if source_snapshot is None:
+                return None
+            return source_snapshot
+
+    source = _Src()
+    controller = DesktopController(source)
+    source.bids_store = lambda: source._store
+    controller.selected["token_plan"] = "gpt-4o-mini"
+    controller.set_draft("min_price", "0.35")
+    result = controller.action("token_plan.save_price",
+                               confirm=lambda text: (seen.append(text), True)[1])
+    assert result.ok is True and seen
+    return seen[0]
+
+
+def test_fee_dialog_reads_server_snapshot_from_source():
+    dialog = _fee_dialog(source_snapshot={
+        "fee_bps": 1000, "fee_mode": "add", "source": "quote_ack"})
+    assert "10%" in dialog and "1000bp" in dialog
+    assert "1.1" in dialog and "0.39" in dialog
+    assert "以成交时服务端快照为准" in dialog
+    assert "quote_ack" in dialog
+    assert "15%" not in dialog and "1.15" not in dialog
+
+
+def test_fee_dialog_reads_server_snapshot_from_local_store():
+    store = _Store()
+    store.kv[facts.FEE_SNAPSHOT_KV] = {
+        "fee_bps": 2000, "fee_mode": "add", "source": "quote_ack"}
+    dialog = _fee_dialog(store)
+    assert "20%" in dialog and "2000bp" in dialog
+    assert "1.2" in dialog and "0.42" in dialog
+    assert "以成交时服务端快照为准" in dialog
+
+
+def test_fee_dialog_reads_server_snapshot_from_snapshot_sections():
+    dialog = _fee_dialog(snapshot_sections={
+        "token_plan": {"fee_snapshot": {
+            "fee_bps": 500, "fee_mode": "add", "source": "quote_ack"}}})
+    assert "5%" in dialog and "500bp" in dialog
+    assert "1.05" in dialog and "0.37" in dialog
+    assert "以成交时服务端快照为准" in dialog
+    assert "15%" not in dialog
+
+
+def test_fee_dialog_fallback_still_says_server_snapshot_wins():
+    dialog = _fee_dialog()
+    assert "15%" in dialog and "1500bp" in dialog and "1.15" in dialog
+    assert "客户实付" in dialog and "最优价" in dialog
+    assert "以成交时服务端快照为准" in dialog
+
+
+def test_quote_publish_captures_fee_snapshot_and_persists():
+    class Api:
+        def publish_quote(self, payload):
+            return {"quote_id": "q-1", "created": True,
+                    "expires_at": "2026-12-15T00:00:00Z",
+                    "fee_mode": "add", "fee_bps": 1000}
+
+    row = quotes_mod.QuoteRow(upstream_id="u1", access="A2", model="m1",
+                              price_min=35, price_max=35, ttl_s=120)
+    result = quotes_mod.publish(Api(), [row], node_id="node-1")
+    assert result.ok and result.fee_mode == "add" and result.fee_bps == 1000
+    assert result.to_dict()["fee_mode"] == "add" and result.to_dict()["fee_bps"] == 1000
+    store = _Store()
+    assert quotes_mod.remember_fee_snapshot(store, result) is True
+    assert facts.read_fee_snapshot(store) == (1000, "add", "quote_ack")
+    assert store.kv[facts.FEE_SNAPSHOT_KV]["fee_bps"] == 1000
+
+
+def test_views_fee_hint_uses_snapshot_and_default():
+    from djb_node.desktop import views as vw
+    from tests.test_tokenplan_ui_v2_20261211 import _snapshot
+
+    default_hint = next(f.hint for f in vw._token_plan(
+        _snapshot(show_all=True, step=0, step_explicit=False)).fields
+                        if f.key == "min_price")
+    assert "15%" in default_hint and "1.15" in default_hint
+    snap = _snapshot(show_all=True, step=0, step_explicit=False)
+    plan = dict(snap.sections["token_plan"])
+    plan["fee_bps"] = 1000
+    snap.sections["token_plan"] = plan
+    hint = next(f.hint for f in vw._token_plan(snap).fields if f.key == "min_price")
+    assert "10%" in hint and "1.1" in hint
+
+
+# ─────────────────────────────────────────────── 版本 / 契约不动
+def test_client_version_is_0_7_4_and_contract_untouched():
+    from djb_node import __version__
+
+    assert __version__ == "0.7.4"
+    assert facts.CLIENT_VERSION == "0.7.4"
+    root = Path(__file__).resolve().parents[1]
+    assert 'version = "0.7.4"' in (root / "pyproject.toml").read_text(encoding="utf-8")

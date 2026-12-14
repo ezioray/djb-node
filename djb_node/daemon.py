@@ -610,7 +610,20 @@ class Daemon:
         node_id = str(result.get("node_id"))
         client_key = result.get("client_key")
         if isinstance(client_key, str) and client_key:
-            self.credentials.set_node(node_id, client_key)
+            signing_secret = result.get("signing_secret")
+            if isinstance(signing_secret, str) and signing_secret:
+                # 0.7.4：注册响应下发节点供方签名密钥（= 云端 derive_secret(node_id)）。
+                # 只落 0600 凭据文件；同时刷新签名工厂，保证后续收据按节点密钥签。
+                self.credentials.set_node(node_id, client_key,
+                                          signing_secret=signing_secret)
+                self.factory = ReceiptFactory(self.credentials.provider_signing_key(),
+                                              clock=self._now)
+                event("daemon.signing_secret_registered", node_id=node_id)
+            else:
+                # 兼容旧云端（注册响应无 signing_secret）：保留现有密钥/旧随机回退，
+                # 明确记警告，不静默假装已统一为节点派生密钥。
+                self.credentials.set_node(node_id, client_key)
+                event("daemon.signing_secret_missing", level="warning", node_id=node_id)
             event("daemon.registered", node_id=node_id, state=result.get("state"))
         else:
             event("daemon.registered_no_key", level="warning", node_id=node_id)
@@ -1252,6 +1265,7 @@ class Daemon:
                    else self._api_factory(self.config.gateway_url, key))
             result = quotes_mod.publish(api, plan.rows,
                                         node_id=self.credentials.node_id() or None)
+            quotes_mod.remember_fee_snapshot(self.store, result)
         self._last_quotes = {
             "at": iso(self._now()), "reason": reason, "period_s": period,
             "ttl_s": facts.QUOTE_TTL_MULTIPLE * period, "rows": len(plan.rows),
@@ -2474,7 +2488,7 @@ class Daemon:
             if not isinstance(receipt, dict):
                 raise UsageError("receipt 必须是 JSON 对象")
             try:
-                stored = self.buffer.enqueue(receipt, provider_key=None)
+                stored = self.buffer.enqueue(receipt, provider_key=self.factory.provider_key)
             except ReceiptError as exc:
                 raise UsageError(exc.message) from exc
             return {"ok": True, "stored": stored,

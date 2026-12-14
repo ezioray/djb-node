@@ -2033,6 +2033,59 @@ def _bid_rows(plan: Mapping[str, Any], bids: Mapping[str, Any]) -> list[Row]:
     return rows
 
 
+def _plan_fee_bps(plan: Mapping[str, Any]) -> int:
+    """优先读服务端费率快照（controller 注入/plan 元数据）；缺省回退默认策略。"""
+    raw = plan.get("fee_bps")
+    if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= 10000:
+        return raw
+    snapshot = plan.get("fee_snapshot")
+    if isinstance(snapshot, Mapping):
+        raw = snapshot.get("fee_bps")
+        if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= 10000:
+            return raw
+    return facts.SERVICE_FEE_BPS
+
+
+def _recommend_token_plan_step(*, retired: bool, bound: bool | None,
+                               has_upstream: bool, connectivity_ok: bool,
+                               row_count: int, priced: int) -> int:
+    """五步向导的**推荐下一步**（纯状态判定，不依赖用户上次点到哪一步）。
+
+    0.7.4：业务动作成功后由状态重新推荐，不再被 ``step_explicit`` 永久锁住；
+    「显示全部」只是换个视图，不改变推荐步。
+    """
+    if retired or bound is not True:
+        return 1
+    if not has_upstream and not connectivity_ok:
+        return 2
+    if row_count <= 0:
+        return 3
+    if priced < row_count:
+        return 4
+    return 5
+
+
+def token_plan_recommended_step(snapshot: Snapshot) -> int:
+    """对外的推荐步计算（controller 写入快照也用同一口径）。"""
+    plan = _section(snapshot, "token_plan")
+    access = _section(snapshot, "access")
+    daemon = _mapping(access.get("daemon"))
+    retired = str(daemon.get("reason_code") or "") == "retired"
+    bound, _ = binding_state(snapshot)
+    has_upstream = (
+        bool(str(plan.get("base_url") or "").strip())
+        and bool(str(plan.get("secret_seen") or "").strip())
+        and str(plan.get("secret_seen") or "").strip() != "未保存")
+    conn = _mapping(plan.get("connectivity"))
+    connectivity_ok = str(conn.get("state") or "") == "ok"
+    bids = _mapping(plan.get("bids"))
+    rows = _bid_rows(plan, bids)
+    priced = sum(1 for row in rows if row.cells[4] != "未设价")
+    return _recommend_token_plan_step(
+        retired=retired, bound=bound, has_upstream=has_upstream,
+        connectivity_ok=connectivity_ok, row_count=len(rows), priced=priced)
+
+
 def _token_plan(snapshot: Snapshot) -> View:
     """共享 Token Plan：共享状态 + 我的上游 + 预算 + 今日用量 + 一个去配置的入口。"""
     plan = _section(snapshot, "token_plan")
@@ -2045,6 +2098,7 @@ def _token_plan(snapshot: Snapshot) -> View:
     # TOKENPLAN v1 开关（默认关）：关 → 强制走 0.6.x 旧单页；开 → 五步向导默认。
     ui_v2 = bool(plan.get("ui_v2"))
     step_explicit = bool(plan.get("step_explicit"))
+    show_all = bool(plan.get("show_all"))
     if not ui_v2:
         step = 0
     auto_report = (plan.get("auto_report") if isinstance(plan.get("auto_report"), Mapping)
@@ -2169,6 +2223,11 @@ def _token_plan(snapshot: Snapshot) -> View:
                       if cloud.get("fallback_from") else ""))
                   if not cloud_pending else str(cloud.get("text") or "待云端开通"))
     priced = sum(1 for row in bid_rows if row.cells[4] != "未设价")
+    conn = plan.get("connectivity") if isinstance(plan.get("connectivity"), Mapping) else {}
+    conn_state = str(conn.get("state") or "idle")
+    conn_text = str(conn.get("text") or "")
+    conn_next = str(conn.get("next") or "")
+    conn_tone = {"ok": "mint", "fail": "red", "running": "amber"}.get(conn_state, "muted")
     # R8-F6：一次性上报的状态 / 具体阻断（未绑定 / 无底价 / 进行中），不再用
     # 「云端接口未开通」这种过期文案——按钮该灰就灰，但理由必须是**现在**能做的事。
     report = plan.get("report") if isinstance(plan.get("report"), Mapping) else {}
@@ -2186,31 +2245,24 @@ def _token_plan(snapshot: Snapshot) -> View:
         report_blocker = "还没有可上报的底价：先在表格里选模型、填价、保存"
     if report_state == "running":
         report_blocker = "正在上报…（结果出来会自动更新，不用重复点）"
-    # TOKENPLAN v1：首次进入不再给「整页」，按当前状态落到该做的那一步；
-    # 用户点过步骤（含「显示全部」）后以用户选择为准，不被自动跳转覆盖。
-    if ui_v2 and not step_explicit:
-        _has_upstream_now = bool(str(plan.get("base_url") or "").strip()) and \
-            bool(str(plan.get("secret_seen") or "").strip()) and \
-            str(plan.get("secret_seen") or "").strip() != "未保存"
-        if retired or bound is not True:
-            step = 1
-        elif not _has_upstream_now:
-            step = 2
-        elif not bid_rows:
-            step = 3
-        elif priced < len(bid_rows):
-            step = 4
-        else:
-            step = 5
+    # TOKENPLAN v1：默认按当前状态落到**推荐步**（首次进入 / 业务成功后都走这里）；
+    # 用户点单个步骤只是临时看那一屏；「显示全部」也不锁自动推荐（0.7.4）。
+    recommended_step = _recommend_token_plan_step(
+        retired=retired, bound=bound,
+        has_upstream=(bool(str(plan.get("base_url") or "").strip())
+                      and bool(str(plan.get("secret_seen") or "").strip())
+                      and str(plan.get("secret_seen") or "").strip() != "未保存"),
+        connectivity_ok=(conn_state == "ok"),
+        row_count=len(bid_rows), priced=priced)
+    if ui_v2:
+        if show_all:
+            step = 0
+        elif not step_explicit:
+            step = recommended_step
     preview = bids.get("preview") if isinstance(bids.get("preview"), Mapping) else {}
     preview_models = [item for item in (preview.get("models") or [])
                       if isinstance(item, Mapping)]
     discover_note = str(plan.get("discover_note") or "")
-    conn = plan.get("connectivity") if isinstance(plan.get("connectivity"), Mapping) else {}
-    conn_state = str(conn.get("state") or "idle")
-    conn_text = str(conn.get("text") or "")
-    conn_next = str(conn.get("next") or "")
-    conn_tone = {"ok": "mint", "fail": "red", "running": "amber"}.get(conn_state, "muted")
     # TOKENPLAN v1：独立「确认开始共享」页（不再复用弹窗）；只留 2 颗按钮。
     if ui_v2 and plan.get("confirm_open"):
         _unpriced = max(0, len(bid_rows) - priced)
@@ -2270,8 +2322,8 @@ def _token_plan(snapshot: Snapshot) -> View:
                                   if not bid_rows
                                   else "先在上面的表格里选一行；")))
                     + "只给旧版单价格用；填了三价就不用填它。USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
-                    + format(facts.service_fee_percent(), "g") + "%（客户实付 ×"
-                    + format(1 + facts.SERVICE_FEE_BPS / 10000.0, "g") + "）")),
+                    + format(facts.service_fee_percent(_plan_fee_bps(plan)), "g") + "%（客户实付 ×"
+                    + format(1 + _plan_fee_bps(plan) / 10000.0, "g") + "）")),
         Field("输入·未命中", str(selected_vector.get("price_in_cache_miss") or ""),
               key="price_in_cache_miss", editable=True,
               prefill=True,
@@ -2303,7 +2355,16 @@ def _token_plan(snapshot: Snapshot) -> View:
                                1: "绑定电脑", 2: "接入模型服务", 3: "读取模型",
                                4: "设置价格", 5: "开始共享"}[step]),
               key="wizard_step",
-              hint="点下面的步骤按钮只看这一步；不会改任何数据"),
+              hint=(
+                  "点下面的步骤按钮只看这一步；不会改任何数据" if not ui_v2 else
+                  ("当前是推荐步骤（完成后会自动进入下一步）；"
+                   "点下面的步骤按钮只看这一步，不会改任何数据"
+                   if step == recommended_step else
+                   "当前推荐：第 " + str(recommended_step) + " / 5 步 · " + {
+                       1: "绑定电脑", 2: "接入模型服务", 3: "读取模型",
+                       4: "设置价格", 5: "开始共享"}[recommended_step]
+                   + "；点下面的步骤按钮只看这一步，完成后会自动回到推荐步骤"
+                   "（不会改任何数据）"))),
     )
     if bid_rows:
         planned = "已设价 " + str(priced) + " / " + str(len(bid_rows)) + " 个模型"

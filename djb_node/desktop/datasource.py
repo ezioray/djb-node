@@ -785,6 +785,13 @@ class LocalDataSource:
         except Exception as exc:
             raise ProviderError("本机收据不可读（" + type(exc).__name__ + "）") from None
 
+    def provider_signing_key_info(self) -> tuple[bytes | None, str]:
+        """供方验签密钥（只读）：``node``=注册下发 signing_secret；``local``=旧随机密钥。"""
+        from ..config import Paths
+        from ..secure import CredentialStore
+
+        return CredentialStore(Paths(str(self._home))).provider_signing_key_info()
+
     def cloud_receipt(self, receipt_id: str) -> Mapping[str, Any]:
         """拉云端单条收据（校验用）；失败抛 ``ProviderError``（视图显示暂不可用）。"""
         return self._cloud_call("receipt", receipt_id)

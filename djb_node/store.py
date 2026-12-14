@@ -160,7 +160,8 @@ _SCHEMA_SQL: tuple[str, ...] = (
         buffered_at TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at TEXT,
-        last_error TEXT
+        last_error TEXT,
+        acked INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -338,6 +339,9 @@ class ReceiptRow:
     next_attempt_at: str | None
     last_error: str | None
     stale: bool = False
+    #: 0.7.4：云端已受理（ack）后保留本地密封副本，供「校验收据」对账；
+    #: 不计入 pending / 24h / 退避。旧 0.7.3 客户端忽略该增量列，可安全回滚。
+    acked: bool = False
 
 
 @dataclass
@@ -383,6 +387,10 @@ class Store:
                         connection.execute(statement)
                 _apply_schema_upgrades(connection, version)
                 connection.execute("PRAGMA user_version=" + str(SCHEMA_VERSION))
+        else:
+            # v4 内的纯增量列（0.7.4 收据 ack 保留）：不改 user_version，旧客户端可回滚。
+            with connection:
+                _apply_receipt_ack_upgrade(connection)
         self._connection = connection
         return connection
 
@@ -865,7 +873,8 @@ class Store:
     def pending_receipts(self, now: datetime | None = None, limit: int = 500) -> list[ReceiptRow]:
         moment = iso(now or self._now())
         rows = self.connect().execute(
-            "SELECT * FROM receipts WHERE next_attempt_at IS NULL OR next_attempt_at <= ?"
+            "SELECT * FROM receipts WHERE acked = 0"
+            " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
             " ORDER BY buffered_at, receipt_id LIMIT ?", (moment, int(limit))).fetchall()
         return [_row_to_receipt(row) for row in rows]
 
@@ -880,26 +889,40 @@ class Store:
         with self._conn() as connection:
             connection.execute(
                 "UPDATE receipts SET attempts = ?, next_attempt_at = ?, last_error = ?"
-                " WHERE receipt_id = ?",
+                " WHERE receipt_id = ? AND acked = 0",
                 (int(attempts), next_attempt_at, (last_error or "")[:200], receipt_id))
 
-    def receipt_count(self) -> int:
-        return int(self.connect().execute("SELECT COUNT(*) FROM receipts").fetchone()[0])
+    def ack_receipt(self, receipt_id: str) -> bool:
+        """云端已受理：保留密文本地副本（供校验收据对账），移出待发缓冲。"""
+        with self._conn() as connection:
+            cursor = connection.execute(
+                "UPDATE receipts SET acked = 1, next_attempt_at = NULL, last_error = NULL"
+                " WHERE receipt_id = ? AND acked = 0", (receipt_id,))
+        return bool(cursor.rowcount)
+
+    def receipt_count(self, *, include_acked: bool = False) -> int:
+        sql = ("SELECT COUNT(*) FROM receipts" if include_acked
+               else "SELECT COUNT(*) FROM receipts WHERE acked = 0")
+        return int(self.connect().execute(sql).fetchone()[0])
+
+    def pending_receipt_count(self) -> int:
+        return self.receipt_count(include_acked=False)
 
     def oldest_receipt_at(self) -> str | None:
         row = self.connect().execute(
-            "SELECT MIN(buffered_at) FROM receipts").fetchone()
+            "SELECT MIN(buffered_at) FROM receipts WHERE acked = 0").fetchone()
         return row[0] if row and row[0] else None
 
     def stale_receipt_count(self) -> int:
         return int(self.connect().execute(
-            "SELECT COUNT(*) FROM receipts WHERE stale = 1").fetchone()[0])
+            "SELECT COUNT(*) FROM receipts WHERE stale = 1 AND acked = 0").fetchone()[0])
 
     def mark_receipts_stale(self, cutoff: datetime) -> list[str]:
         """超 24 h 的收据**不丢弃**，标 stale 并计入诊断（Lead 2026-10-24 裁决 CR-2）。"""
         limit = iso(cutoff)
         rows = self.connect().execute(
-            "SELECT receipt_id FROM receipts WHERE buffered_at < ? AND stale = 0",
+            "SELECT receipt_id FROM receipts WHERE buffered_at < ? AND stale = 0"
+            " AND acked = 0",
             (limit,)).fetchall()
         ids = [str(row[0]) for row in rows]
         if ids:
@@ -910,10 +933,11 @@ class Store:
         return ids
 
     def purge_receipts_older_than(self, cutoff: datetime) -> list[str]:
-        """丢弃超期收据（INV-07：>24 h 丢弃并停接单）；返回被丢弃的 receipt_id。"""
+        """丢弃超期**未 ack** 收据（INV-07）；已 ack 的本地副本保留供对账（0.7.4）。"""
         limit = iso(cutoff)
         rows = self.connect().execute(
-            "SELECT receipt_id FROM receipts WHERE buffered_at < ?", (limit,)).fetchall()
+            "SELECT receipt_id FROM receipts WHERE buffered_at < ? AND acked = 0",
+            (limit,)).fetchall()
         ids = [str(row[0]) for row in rows]
         if ids:
             with self._conn() as connection:
@@ -1153,6 +1177,8 @@ def _apply_schema_upgrades(connection: sqlite3.Connection, version: int) -> None
 
     幂等：每步都先 `_has_column` / `CREATE TABLE IF NOT EXISTS`，重复执行无副作用。
     """
+    # 0.7.4 收据 ack 保留：纯增量列，独立于 user_version（v4 库打开时也补，旧客户端可回滚）。
+    _apply_receipt_ack_upgrade(connection)
     if version < 3 and not _has_column(connection, "upstreams", "upstream_kind"):
         # v3：上游加类型标签（M17 §4.1 upstream_kind；NULL=未标注，旧行不回填）
         connection.execute("ALTER TABLE upstreams ADD COLUMN upstream_kind TEXT")
@@ -1172,6 +1198,20 @@ def _has_column(connection: sqlite3.Connection, table: str, column: str) -> bool
     except sqlite3.Error:                                  # pragma: no cover - 防御
         return False
     return any(str(row[1]) == column for row in rows)
+
+
+def _apply_receipt_ack_upgrade(connection: sqlite3.Connection) -> None:
+    """给 receipts 补 ``acked`` 列（幂等）：0.7.4 起 ack 不再删本地密文副本。
+
+    不改 ``user_version``：旧 0.7.3 客户端 SELECT/INSERT 显式列名，忽略多出的列即可，
+    升级后回滚旧版本不会触发拒绝降级。
+    """
+    info = connection.execute("PRAGMA table_info(receipts)").fetchall()
+    if not info:                     # 极老/手工构造库可能还没 receipts 表：不凭空建
+        return
+    if not any(str(row[1]) == "acked" for row in info):
+        connection.execute(
+            "ALTER TABLE receipts ADD COLUMN acked INTEGER NOT NULL DEFAULT 0")
 
 
 def _migrate_plan_schema(connection: sqlite3.Connection) -> None:
@@ -1227,7 +1267,8 @@ def _row_to_receipt(row: sqlite3.Row) -> ReceiptRow:
                       buffered_at=row["buffered_at"], attempts=int(row["attempts"]),
                       next_attempt_at=row["next_attempt_at"],
                       last_error=row["last_error"],
-                      stale=bool(row["stale"]) if "stale" in row.keys() else False)
+                      stale=bool(row["stale"]) if "stale" in row.keys() else False,
+                      acked=bool(row["acked"]) if "acked" in row.keys() else False)
 
 
 def _arch() -> str:

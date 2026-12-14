@@ -45,6 +45,7 @@ from .util import utcnow
 __all__ = [
     "QuoteRow", "QuotePlan", "PublishResult",
     "quote_rows", "plan_quotes", "publish", "price_to_minor",
+    "remember_fee_snapshot",
     "resolve_period", "validate_period", "validate_ttl", "classify_error",
     "SKIP_DISABLED", "SKIP_ZERO_PRICE", "SKIP_INVALID_PRICE", "SKIP_NOT_PROBED",
     "SKIP_STALE", "SKIP_UPSTREAM", "SKIP_DUPLICATE",
@@ -175,6 +176,9 @@ class PublishResult:
     #: 报价是追加语义：内容不变时云端复用且**不续期**，所以「有效期到几点」只能取
     #: 这份响应里的最早一条，不能拿 now+ttl 冒充（第一次上报后才有的时钟）。
     expires_at: str = ""
+    #: 1.13.0 加性：服务端 QuoteAck 返回的本版报价快照（fee_mode/fee_bps；缺省不猜）。
+    fee_mode: str = ""
+    fee_bps: int | None = None
 
     @property
     def total(self) -> int:
@@ -192,6 +196,8 @@ class PublishResult:
         return {"created": self.created, "reused": self.reused,
                 "failed": self.failed, "total": self.total, "ok": self.ok,
                 "expires_at": self.expires_at,
+                "fee_mode": self.fee_mode or None,
+                "fee_bps": self.fee_bps,
                 "error_classes": classes,
                 "errors": [dict(item) for item in self.errors]}
 
@@ -513,6 +519,27 @@ def publish(client: Any, rows: Iterable[QuoteRow], *,
                 result.created += 1
             result.expires_at = _earlier_expiry(result.expires_at,
                                                 response.get("expires_at"))
+            if isinstance(response.get("fee_mode"), str) and response.get("fee_mode"):
+                result.fee_mode = str(response["fee_mode"])
+            fee_bps = response.get("fee_bps")
+            if isinstance(fee_bps, int) and not isinstance(fee_bps, bool) and 0 <= fee_bps <= 10000:
+                result.fee_bps = int(fee_bps)
         else:
             result.created += 1
     return result
+
+
+def remember_fee_snapshot(store: Any, result: PublishResult) -> bool:
+    """把服务端 QuoteAck 的费率快照落到本机 kv（只存费率，不含价格/模型）。"""
+    if store is None or result.fee_bps is None:
+        return False
+    try:
+        store.set_kv(facts.FEE_SNAPSHOT_KV, {
+            "fee_bps": int(result.fee_bps),
+            "fee_mode": result.fee_mode or "add",
+            "source": "quote_ack",
+            "recorded_at": utcnow().isoformat(),
+        })
+        return True
+    except Exception:                                     # 账本读不到不影响报价结果
+        return False

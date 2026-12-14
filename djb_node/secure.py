@@ -69,14 +69,33 @@ class CredentialStore:
         value = self._load_all().get("node_id")
         return str(value) if isinstance(value, str) and value else None
 
-    def set_node(self, node_id: str, client_key: str) -> None:
+    def set_node(self, node_id: str, client_key: str, *,
+                 signing_secret: str | None = None) -> None:
         if not node_id or not client_key:
             raise AuthError("node_id / client_key 不能为空")
         data = self._load_all()
         data["node_id"] = node_id
         data["client_key"] = client_key
+        if signing_secret is not None:
+            if not isinstance(signing_secret, str) or not signing_secret.strip():
+                raise AuthError("signing_secret 必须是非空字符串")
+            # 注册响应下发的节点供方签名密钥（= 云端 derive_secret(node_id)）。
+            # 与 client_key 一样只落 0600 凭据文件，绝不进日志/诊断/事件。
+            data["signing_secret"] = signing_secret
         data["key_issued_at"] = iso(utcnow())
         self._save_all(data)
+
+    def set_provider_signing_secret(self, signing_secret: str) -> None:
+        """保存注册响应下发的 ``signing_secret``（节点供方 HMAC 密钥）。"""
+        if not isinstance(signing_secret, str) or not signing_secret.strip():
+            raise AuthError("signing_secret 必须是非空字符串")
+        data = self._load_all()
+        data["signing_secret"] = signing_secret
+        self._save_all(data)
+
+    def provider_signing_secret(self) -> str | None:
+        value = self._load_all().get("signing_secret")
+        return str(value) if isinstance(value, str) and value else None
 
     def set_client_key(self, client_key: str) -> None:
         if not client_key:
@@ -100,6 +119,7 @@ class CredentialStore:
         data = self._load_all()
         data.pop("node_id", None)
         data.pop("client_key", None)
+        data.pop("signing_secret", None)
         data.pop("key_issued_at", None)
         self._save_all(data)
 
@@ -149,7 +169,21 @@ class CredentialStore:
         return self._ensure_key_file(self.paths.buffer_key_file)
 
     def provider_signing_key(self) -> bytes:
+        secret = self.provider_signing_secret()
+        if secret:
+            # 云端按 derive_secret(node_id) 的**文本字节**验签（.encode()），不是 hex 解码。
+            return secret.encode("utf-8")
         return self._ensure_key_file(self.paths.provider_key_file)
+
+    def provider_signing_key_info(self) -> tuple[bytes | None, str]:
+        """只读查询：返回 (密钥字节, 来源)。来源 ``node``=注册下发；``local``=旧随机密钥。"""
+        secret = self.provider_signing_secret()
+        if secret:
+            return secret.encode("utf-8"), "node"
+        existing = self._load_key_file(self.paths.provider_key_file)
+        if existing is not None and len(existing) >= facts.RECEIPT_KEY_MIN_BYTES:
+            return existing, "local"
+        return None, "none"
 
     # ─────────────────────────────────────────────────────── 展示 / 卸载
     def describe(self) -> dict[str, Any]:
@@ -168,7 +202,12 @@ class CredentialStore:
             "client_key_set": bool(client_key),
             "client_key_masked": mask_secret(client_key) if client_key else None,
             "upstream_credentials": sorted(data["upstream_keys"].keys()),
-            "provider_signing_key": os.path.exists(self.paths.provider_key_file),
+            "provider_signing_key": (
+                data.get("signing_secret") is not None
+                or os.path.exists(self.paths.provider_key_file)),
+            "provider_signing_key_source": (
+                "node" if data.get("signing_secret")
+                else ("local" if os.path.exists(self.paths.provider_key_file) else "none")),
             "buffer_key": os.path.exists(self.paths.buffer_key_file),
         }
 

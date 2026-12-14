@@ -130,11 +130,12 @@ def test_bid_rows_show_suggested_price_column():
                                               "price_max_minor": 50}]}}
     rows = _bid_rows(plan, bids)
     assert len(rows) == 1
-    assert len(rows[0].cells) == 7
-    assert rows[0].cells[5] == "0.10–0.50 元/百万"
-    assert rows[0].cells[6] == "未设价"
+    # 三价 + 旧单价格 + 云端建议 + 生效来源共 10 列
+    assert len(rows[0].cells) == 10
+    assert rows[0].cells[8] == "0.10–0.50 元/百万"
+    assert rows[0].cells[9] == "未设价"
 
     # state=empty 时 models 可能是上一轮残留；旧建议价不能再显示。
     stale = {"rows": {}, "cloud": {"state": "empty", "models": [
         {"model": "gpt-x", "price_min_minor": 10, "price_max_minor": 50}]}}
-    assert _bid_rows(plan, stale)[0].cells[5] == "—"
+    assert _bid_rows(plan, stale)[0].cells[8] == "—"

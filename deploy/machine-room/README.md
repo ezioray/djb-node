@@ -6,7 +6,7 @@
 | 项 | 值 |
 | --- | --- |
 | 上游基线 | `djb-node` main `f54b8f6` → 分支 `feat/DEV-C5` |
-| 客户端版本 | `0.7.3`（`pyproject.toml` → Chart `appVersion`） |
+| 客户端版本 | `0.7.4`（`pyproject.toml` → Chart `appVersion`） |
 | 制品 | `Dockerfile`、`helm/djb-node/`、`offline/`、`fleet/` |
 | 状态目录 | `/data`（`DJB_HOME`；SQLite / 日志 / 凭据 0600），种子配置 `/config`（只读挂载） |
 | 入站端口 | **无**（daemon 只绑 `127.0.0.1:1717/v1`，M15 INV-03） |

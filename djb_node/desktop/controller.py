@@ -32,7 +32,8 @@ from .views import (BIND_RECOVER_FAILED_TEMPLATE, BIND_RECOVER_RETRY_LABEL,
                     BIND_RECOVER_SUCCESS_TEXT, BIND_RECOVER_WEB_LABEL,
                     BIND_RECOVERING_TEXT, REPORT_SKIP_TEXT, VIEW_KEYS, VIEW_TITLES,
                     YIELD_PRESET_BY_KEY, YIELD_PRESET_BY_LABEL, View,
-                    _suggested_price_values, build_view, public_reason)
+                    _suggested_price_values, build_view, public_reason,
+                    token_plan_recommended_step)
 from .. import facts
 
 __all__ = ["ActionResult", "ControlOutcome", "DesktopController", "LocalControlChannel",
@@ -325,8 +326,10 @@ class DesktopController:
     #: 五步向导当前步：0=全部；1=绑定电脑，2=接入模型服务，3=读取模型，4=设置价格，5=开始共享。
     #: 只影响页面显示，不改任何数据；默认 0 保留完整页面（旧截图/测试不抖动）。
     token_plan_step: int = 0
-    #: True = 用户显式点过步骤（含「显示全部」）；False = 首次进入，由视图按状态选默认步。
+    #: True = 用户显式点了单个步骤（临时看那一屏）；业务成功后清除，回到推荐步。
     token_plan_step_explicit: bool = False
+    #: True = 用户点了「显示全部」；只是视图状态，不锁自动步骤（0.7.4）。
+    token_plan_show_all: bool = False
     #: True = 正在看「开始共享」独立确认页（TOKENPLAN v1，仅 ui_v2 开时使用）。
     token_plan_confirm: bool = False
     #: CR-20261119-CLIENT-TOKENPLAN-NOOP F3：最近一次「读取模型清单」的**人话结论**
@@ -438,9 +441,18 @@ class DesktopController:
             # 五步向导当前步：0=全部（默认保留完整表格），1..5=只看这一步
             merged_plan["step"] = int(self.token_plan_step or 0)
             merged_plan["step_explicit"] = bool(self.token_plan_step_explicit)
+            merged_plan["show_all"] = bool(self.token_plan_show_all)
             merged_plan["confirm_open"] = bool(self.token_plan_confirm)
             # TOKENPLAN v1（默认关）：关 → 视图走 0.6.x 旧单页；开 → 五步向导 + 1 主 1 次
             merged_plan["ui_v2"] = self.tokenplan_ui_v2_enabled()
+            try:
+                fee_bps, fee_mode, fee_source = self._service_fee_snapshot()
+                merged_plan["fee_snapshot"] = {
+                    "fee_bps": fee_bps, "fee_mode": fee_mode, "source": fee_source}
+                merged_plan["fee_bps"] = fee_bps
+                merged_plan["fee_mode"] = fee_mode
+            except Exception:
+                pass
             sections["token_plan"] = merged_plan
         access_sec = sections.get("access")
         if isinstance(access_sec, Mapping):
@@ -461,6 +473,11 @@ class DesktopController:
             # 审计 P2-4：同上（「校验选中收据」）
             sections["receipts"] = {**receipts_sec,
                                     "selected": str(self.selected.get("receipts") or "")}
+        if isinstance(sections.get("token_plan"), Mapping):
+            # 推荐步与视图同一个纯函数口径；业务成功后视图自动落到这里。
+            rec = token_plan_recommended_step(Snapshot(sections=sections))
+            sections["token_plan"] = {**sections["token_plan"],
+                                      "recommended_step": int(rec)}
         logs = sections.get("logs")
         if isinstance(logs, Mapping):
             # RC15-039 #5：级别筛选是**真的**筛（旧实现只有一句页脚承诺，页面照旧全量）。
@@ -971,6 +988,49 @@ class DesktopController:
                 return bids_mod.BidBook(None)
         return bids_mod.BidBook(None)
 
+    def _service_fee_snapshot(self) -> tuple[int, str, str]:
+        """服务端费率快照优先；读不到才回退默认策略（文案仍写「以成交时服务端快照为准」）。"""
+        for attr in ("service_fee_snapshot", "fee_snapshot"):
+            value = getattr(self.source, attr, None)
+            if callable(value):
+                try:
+                    value = value()
+                except Exception:
+                    continue
+            parsed = _parse_fee_snapshot(value)
+            if parsed is not None:
+                return parsed
+        try:
+            snapshot = self.snapshot
+        except Exception:
+            snapshot = None
+        sections = (snapshot if isinstance(snapshot, Mapping)
+                    else getattr(snapshot, "sections", None) if snapshot is not None
+                    else None)
+        if isinstance(sections, Mapping):
+            for section in ("token_plan", "billing", "account", "earnings"):
+                parsed = _find_fee_snapshot(sections.get(section))
+                if parsed is not None:
+                    return parsed
+            parsed = _find_fee_snapshot(sections)
+            if parsed is not None:
+                return parsed
+        try:
+            store = getattr(self._bids(), "store", None)
+        except Exception:
+            store = None
+        if store is not None:
+            for key in (facts.FEE_SNAPSHOT_KV, "rc14/fee_snapshot",
+                        "quotes/fee_snapshot", facts.PRICING_SYNC_KV):
+                try:
+                    raw = store.get_kv(key, None)
+                except Exception:
+                    continue
+                parsed = _parse_fee_snapshot(raw)
+                if parsed is not None:
+                    return parsed
+        return facts.SERVICE_FEE_BPS, "add", facts.SERVICE_FEE_SOURCE
+
     # ── RC14 C 设备码自动绑定
     def _device_client(self):
         return getattr(self.source, "cloud", None)
@@ -1385,6 +1445,8 @@ class DesktopController:
             str((result or {}).get("base_url") or base_url),
             str((result or {}).get("protocol") or protocol), secret, models)
         self.discover_message = head + " " + saved
+        if "失败" not in saved and "不可用" not in saved:
+            self._resume_token_plan_auto()
         return ActionResult(self.discover_message, effect="refresh",
                             payload={"state": "done", "models": models, "forget": forget})
 
@@ -1476,16 +1538,19 @@ class DesktopController:
         # 这里把三件事一次说清：最低价的含义（低于不成交）、高于时按最优价成交、
         # 平台费加在客户侧（你按报价结算）。费率来自 facts（服务端策略快照口径）。
         if confirm is not None and (three or str(price or "").strip()):
-            fee = facts.SERVICE_FEE_BPS
+            fee, fee_mode, fee_source = self._service_fee_snapshot()
             quote_text = (("未命中 " + miss + " / 命中 " + hit + " / 输出 " + out)
                           if three else str(price).strip())
+            source_note = ("" if fee_source == facts.SERVICE_FEE_SOURCE
+                           else "，当前服务端快照=" + fee_source)
             text = ("保存「" + model + "」的三价 " + quote_text + " USD / 百万 token？\n\n"
                     "成交规则：低于这个价不成交；撮合到更高价时按**最优价**成交（你按成交价结算）。\n\n"
-                    "平台服务费 " + format(facts.service_fee_percent(), "g") + "%"
-                    "（fee_mode=add，" + str(fee) + "bp，以成交时服务端快照为准）：\n"
+                    "平台服务费 " + format(facts.service_fee_percent(fee), "g") + "%"
+                    "（fee_mode=" + fee_mode + "，" + str(fee) + "bp，以成交时服务端快照为准"
+                    + source_note + "）：\n"
                     "    客户实付 = 你的报价 × " + format(1 + fee / 10000.0, "g") + "\n"
                     + (("    例：报价 " + str(price).strip() + " → 客户实付约 "
-                        + facts.customer_pay_text(str(price).strip()) + "\n\n")
+                        + facts.customer_pay_text(str(price).strip(), fee_bps=fee) + "\n\n")
                        if not three else "\n")
                     + "平台费不从你的报价里倒扣。")
             try:
@@ -1504,6 +1569,9 @@ class DesktopController:
             return ActionResult("保存失败：" + str(exc), ok=False)
         for key in ("min_price", "price_in_cache_miss", "price_in_cache_hit", "price_out"):
             self.drafts.pop(key, None)
+        # 保存/移除都算业务成功：解除手动步骤锁，由推荐步决定下一步
+        # （全部设完价 → 自动到第 5 步；还有未设价 → 留在第 4 步）。
+        self._resume_token_plan_auto()
         if not any(saved.values()):
             return ActionResult("已移除「" + model + "」的底价（这一行不再申报）",
                                 effect="refresh")
@@ -1593,6 +1661,7 @@ class DesktopController:
 
     def _act_token_plan_confirm_back(self, *, confirm=None) -> ActionResult:
         self.token_plan_confirm = False
+        self._resume_token_plan_auto()
         return ActionResult("已返回第 5 步：开始共享。", effect="refresh")
 
     def _act_token_plan_confirm_share(self, *, confirm=None) -> ActionResult:
@@ -1737,6 +1806,11 @@ class DesktopController:
             api = NodeApi(config.gateway_url, client_key=client_key,
                           http=HttpClient(timeout=20.0))
             result = quotes_mod.publish(api, rows, node_id=node_id or None)
+            try:
+                quotes_mod.remember_fee_snapshot(
+                    getattr(self._bids(), "store", None), result)
+            except Exception:
+                pass
         except Exception as exc:                       # 防御：publish 内部已按行隔离
             text = ("上报失败（" + type(exc).__name__ + "）：检查网络与「接入配置」里的"
                     "服务器地址后重试；已成功的条目不回滚，刷新可看云端状态。")
@@ -1746,6 +1820,8 @@ class DesktopController:
         self.set_bid_report("ok" if result.ok else "fail", text,
                             count=result.total, created=result.created,
                             reused=result.reused, failed=result.failed)
+        if result.ok:
+            self._resume_token_plan_auto()
         return ActionResult(text, ok=result.ok)
 
     def set_bid_report(self, state: str, text: str, **extra: Any) -> None:
@@ -1913,14 +1989,27 @@ class DesktopController:
         value = int(step)
         if value not in (0, 1, 2, 3, 4, 5):
             return ActionResult("步骤只能是 0–5。", ok=False)
-        self.token_plan_step = value
-        self.token_plan_step_explicit = True
+        if value == 0:
+            # 「显示全部」不是手动锁步：只是展开完整页面，自动步骤仍可继续推荐/推进。
+            self.token_plan_step = 0
+            self.token_plan_step_explicit = False
+            self.token_plan_show_all = True
+        else:
+            self.token_plan_step = value
+            self.token_plan_step_explicit = True
+            self.token_plan_show_all = False
         if value != 5:
             self.token_plan_confirm = False
         if value == 0:
-            return ActionResult("已显示完整页面。", effect="refresh")
+            return ActionResult("已显示完整页面（不会锁住自动步骤）。", effect="refresh")
         return ActionResult("已切到第 " + str(value) + " 步（只显示这一步要填的内容）。",
                             effect="refresh")
+
+    def _resume_token_plan_auto(self) -> None:
+        """业务成功后解除手动步骤锁，让视图按状态重新推荐下一步（0.7.4）。"""
+        self.token_plan_step_explicit = False
+        self.token_plan_show_all = False
+        self.token_plan_step = 0
 
     def _act_token_plan_step_1(self, *, confirm=None) -> ActionResult:
         return self._go_step(1)
@@ -2076,6 +2165,8 @@ class DesktopController:
                             **extra: Any) -> ActionResult:
         self.connectivity = {"state": state, "target": target, "text": text,
                              "next": next_step, "at": _now_iso(), **extra}
+        if state == "ok":
+            self._resume_token_plan_auto()
         return ActionResult(text, ok=(state == "ok"), effect="connectivity",
                             payload={"state": state})
 
@@ -2346,6 +2437,7 @@ class DesktopController:
                                 + _bind_failure_hint(reason)
                                 + "；本机凭据未改动。", ok=False)
         self.request_refresh(None)
+        self._resume_token_plan_auto()
         if was_bound:
             return ActionResult(_bind_already_bound_message(bound_at), effect="refresh")
         # D6（2026-11-18）：绑定**不含**收款地址。客户把地址填在同一页，绑定成功后以为
@@ -2421,13 +2513,62 @@ class DesktopController:
             return ActionResult("本机没有这条收据的缓存（可能已过期清理）；云端状态："
                                 + str(cloud.get("state") or "—") + "。", ok=False)
         differences = _receipt_differences(local, local_row, cloud)
+        provider_key, key_source = self._receipt_provider_key_info()
+        sig_differences, sig_notes, sig_blocked = _receipt_provider_signature_check(
+            local, cloud, provider_key, key_source)
+        differences.extend(sig_differences)
         if not differences:
+            if sig_blocked:
+                return ActionResult("无法验证：" + "；".join(sig_notes) + "。",
+                                    ok=False, effect="verify")
+            note = ("（" + "；".join(sig_notes) + "）") if sig_notes else ""
             return ActionResult("已验证：云端与本机一致（收据 " + ident + "，状态 "
-                                + str(cloud.get("state") or "—") + "）。", effect="verify")
+                                + str(cloud.get("state") or "—") + "）" + note + "。",
+                                effect="verify")
         detail = "；".join(field + " 本机=" + mine + " 云端=" + theirs
                            for field, mine, theirs in differences[:4])
         more = "" if len(differences) <= 4 else ("；另有 " + str(len(differences) - 4) + " 处不同")
         return ActionResult("不一致：" + detail + more + "。", ok=False, effect="verify")
+
+    def _receipt_provider_key_info(self) -> tuple[bytes | None, str]:
+        """取本机供方验签密钥（只读，绝不在校验路径生成新密钥）。"""
+        for attr in ("provider_signing_key_info", "receipt_signing_key_info"):
+            fetch = getattr(self.source, attr, None)
+            if callable(fetch):
+                try:
+                    value = fetch()
+                except Exception:
+                    continue
+                if isinstance(value, tuple) and len(value) == 2:
+                    key, source = value
+                    if isinstance(key, str):
+                        key = key.encode("utf-8")
+                    if key is None or isinstance(key, (bytes, bytearray)):
+                        return (bytes(key) if key is not None else None,
+                                str(source or "none"))
+                if isinstance(value, (bytes, bytearray)):
+                    return bytes(value), "node"
+                if isinstance(value, str):
+                    return value.encode("utf-8"), "node"
+        fetch = getattr(self.source, "provider_signing_key", None)
+        if callable(fetch):
+            try:
+                value = fetch()
+            except Exception:
+                value = None
+            if isinstance(value, (bytes, bytearray)):
+                return bytes(value), "node"
+            if isinstance(value, str):
+                return value.encode("utf-8"), "node"
+        home = getattr(self.source, "_home", None)
+        if home:
+            try:
+                from ..config import Paths
+                from ..secure import CredentialStore
+                return CredentialStore(Paths(str(home))).provider_signing_key_info()
+            except Exception:
+                return None, "none"
+        return None, "none"
 
     # ── 收益明细导出（本地 CSV，不联网）
     def _act_earnings_export(self, *, confirm=None) -> ActionResult:
@@ -2695,6 +2836,15 @@ def _receipt_differences(local: Mapping[str, Any], cloud_row: Mapping[str, Any],
     compare("receipt_id", local.get("receipt_id"), cloud_row.get("receipt_id")
             or cloud_status.get("receipt_id"))
     compare("task_id", local.get("task_id"), cloud_row.get("task_id"))
+    # W4 cloud ReceiptStatus 加性字段：规范字段原样返回时逐字段比对（逐字，不规整）
+    local_fields = _local_canonical_fields(local)
+    cloud_fields = _cloud_canonical_fields(cloud_status)
+    if local_fields and cloud_fields:
+        seen = {field for field, _mine, _theirs in differences}
+        for name in facts.RECEIPT_CANONICAL_FIELDS:
+            if name in seen:
+                continue
+            compare(name, local_fields.get(name), cloud_fields.get(name))
 
     mine_hash = _local_hash(local)
     # 云端 ``hash`` 只给前 8 位 + …（脱敏，完整签名不出库），所以只能拿它去比本机的前缀
@@ -2708,8 +2858,253 @@ def _receipt_differences(local: Mapping[str, Any], cloud_row: Mapping[str, Any],
     cloud_revenue = cloud_row.get("revenue_micro")
     if not isinstance(cloud_revenue, int):
         cloud_revenue = cloud_row.get("revenue_minor")
+    if not isinstance(cloud_revenue, int):
+        cloud_revenue = cloud_status.get("price_micro")
     theirs_amount = (_amount_text(int(cloud_revenue) / 1_000_000)
                      if isinstance(cloud_revenue, int) else "")
     if mine_amount and theirs_amount and mine_amount != theirs_amount:
         differences.append(("金额", mine_amount, theirs_amount))
     return differences
+
+
+def _local_canonical_fields(receipt: Mapping[str, Any]) -> dict[str, str] | None:
+    """本机收据的 6 个规范字段（原样字符串）；字段不全/旧缓存缺 usage 时返回 None。"""
+    from ..outbox import canonical_fields_of
+
+    try:
+        fields = canonical_fields_of(dict(receipt))
+    except Exception:
+        return None
+    out: dict[str, str] = {}
+    for name in facts.RECEIPT_CANONICAL_FIELDS:
+        value = fields.get(name)
+        if not isinstance(value, str) or not value:
+            return None
+        if "\n" in value or "\r" in value:
+            return None
+        out[name] = value
+    return out
+
+
+def _cloud_canonical_fields(cloud_status: Mapping[str, Any]) -> dict[str, str] | None:
+    """从云端单条状态提取 6 个规范字段（兼容顶层字段 / canonical_fields 容器）。
+
+    云端当前（0.7.4 前）不返回这些字段 → 返回 None，调用方按「无法云端复算」处理，
+    不把缺字段误报成不一致。W4 交付的 ``ReceiptStatus`` 是顶层原样字符串字段
+    （receipt_id/task_id/access/usage_amount/usage_unit/price_amount）。
+    """
+    container = cloud_status.get("canonical_fields")
+    if isinstance(container, Mapping):
+        source: Mapping[str, Any] = container
+    elif isinstance(container, (list, tuple)) and len(container) == len(facts.RECEIPT_CANONICAL_FIELDS):
+        source = dict(zip(facts.RECEIPT_CANONICAL_FIELDS, container))
+    else:
+        source = cloud_status
+    out: dict[str, str] = {}
+    for name in facts.RECEIPT_CANONICAL_FIELDS:
+        value = source.get(name)
+        if value in (None, "") and name == "receipt_id":
+            value = cloud_status.get("receipt_id")
+        if not isinstance(value, str) or not value:
+            return None
+        if "\n" in value or "\r" in value:
+            return None
+        out[name] = value
+    return out
+
+
+def _signature_brief(value: Any) -> str:
+    """签名脱敏摘要（只示前 8 位 hex，不把完整签名写进消息/日志）。"""
+    text = str(value or "")
+    if not text:
+        return "缺失"
+    if ":" in text:
+        prefix, body = text.split(":", 1)
+        return prefix + ":" + body[:8] + ("…" if len(body) > 8 else "")
+    return text[:8] + ("…" if len(text) > 8 else "")
+
+
+def _cloud_signature_alg(cloud_status: Mapping[str, Any]) -> str:
+    raw = ""
+    for key in ("signature_alg", "sig_alg", "signature_algorithm"):
+        value = cloud_status.get(key)
+        if isinstance(value, str) and value.strip():
+            raw = value.strip()
+            break
+    if not raw:
+        signature = cloud_status.get("sig_provider")
+        if isinstance(signature, str) and ":" in signature:
+            raw = signature.split(":", 1)[0]
+    normalized = raw.lower().replace("_", "-") if raw else facts.RECEIPT_SIGNATURE_ALG
+    if normalized in ("hmac-sha256", "hmacsha256", "sha256-hmac"):
+        return facts.RECEIPT_SIGNATURE_ALG
+    return normalized
+
+
+def _receipt_provider_signature_check(
+        local: Mapping[str, Any], cloud_status: Mapping[str, Any],
+        provider_key: bytes | None, key_source: str,
+) -> tuple[list[tuple[str, str, str]], list[str], bool]:
+    """本机复算供方 HMAC-SHA256（6 规范字段）并与本机/云端签名比对。
+
+    只验证供方（本机）签名；平台/需方签名（``sig_consumer``）不在本机独立验证
+    ——本机没有需方密钥，不能宣称已验证需方签名。云端若返回规范字段 + ``sig_provider``
+    （W4 ReceiptStatus 加性字段），用本机节点密钥复算云端签名；旧云端无这些字段时
+    如实注明「无法做云端复算」，不静默当成验证过。
+    """
+    from ..outbox import signature as receipt_signature
+    from ..util import constant_time_equals
+
+    differences: list[tuple[str, str, str]] = []
+    notes: list[str] = []
+    blocked = False
+    local_fields = _local_canonical_fields(local)
+    cloud_fields = _cloud_canonical_fields(cloud_status)
+    local_sig = str(local.get("sig_provider") or "")
+    raw_cloud_sig = cloud_status.get("sig_provider")
+    cloud_sig = raw_cloud_sig if isinstance(raw_cloud_sig, str) else ""
+    alg = _cloud_signature_alg(cloud_status)
+    if alg != facts.RECEIPT_SIGNATURE_ALG:
+        differences.append(("签名算法", alg, facts.RECEIPT_SIGNATURE_ALG))
+    if key_source == "local":
+        notes.append("本机仍是旧版本地随机签名密钥（未保存注册下发的 signing_secret）")
+
+    local_ok: bool | None = None
+    if local_fields and local_sig:
+        if provider_key is None:
+            notes.append("本机没有签名密钥，未做供方 HMAC 复算")
+        else:
+            try:
+                expected = receipt_signature(provider_key, local_fields)
+                local_ok = constant_time_equals(expected, local_sig)
+                if not local_ok:
+                    differences.append(("供方签名（sig_provider）",
+                                        _signature_brief(local_sig),
+                                        "本机复算=" + _signature_brief(expected)))
+            except Exception:
+                notes.append("本机收据规范字段不完整，未做供方 HMAC 复算")
+
+    cloud_ok: bool | None = None
+    if cloud_fields and cloud_sig:
+        if provider_key is None:
+            blocked = True
+            notes.append("本机没有签名密钥，无法复算云端供方签名（sig_provider）")
+        else:
+            try:
+                expected_cloud = receipt_signature(provider_key, cloud_fields)
+                cloud_ok = constant_time_equals(expected_cloud, cloud_sig)
+                if not cloud_ok:
+                    differences.append(("云端供方签名（sig_provider）",
+                                        _signature_brief(cloud_sig),
+                                        "本机复算=" + _signature_brief(expected_cloud)))
+            except Exception:
+                notes.append("云端规范字段不可用，未能复算云端供方签名")
+    elif cloud_fields and not cloud_sig:
+        notes.append("云端返回了规范字段但缺 sig_provider，无法复算云端供方签名")
+    elif cloud_sig and not cloud_fields:
+        notes.append("云端只返回 sig_provider 未返回规范字段，无法复算云端供方签名")
+        if local_sig and cloud_sig != local_sig:
+            differences.append(("sig_provider（云端/本机）",
+                                _signature_brief(local_sig),
+                                _signature_brief(cloud_sig)))
+        elif provider_key is None:
+            blocked = True
+
+    if local_ok is True:
+        notes.append("已本机复算供方 HMAC（HMAC-SHA256 / 6 规范字段）")
+    if cloud_ok is True:
+        notes.append("已用本机节点密钥复算云端 sig_provider 一致")
+    if not cloud_fields and not cloud_sig:
+        if local_fields and local_sig:
+            notes.append("云端未返回规范字段/sig_provider（旧接口），无法做云端复算")
+        else:
+            notes.append("双方未提供完整规范字段/签名，未做 HMAC 复算；"
+                         "云端未返回规范字段/sig_provider")
+    notes.append("平台/需方签名（sig_consumer）无法在本机独立验证")
+    return differences, notes, blocked
+
+
+def _fee_bps_value(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 10000 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("+-").isdigit():
+            number = int(text)
+            return number if 0 <= number <= 10000 else None
+    return None
+
+
+def _parse_fee_snapshot(value: Any) -> tuple[int, str, str] | None:
+    """解析服务端费率快照（多种形状容错）：(fee_bps, fee_mode, source)。"""
+    if isinstance(value, Mapping):
+        bps = None
+        mode_raw: Any = None
+        source_raw: Any = None
+        for key in ("fee_bps", "service_fee_bps", "platform_fee_bps",
+                    "billing_service_fee_bps"):
+            if key in value:
+                bps = _fee_bps_value(value.get(key))
+                if bps is not None:
+                    break
+        for nested_key in ("fee", "service_fee", "billing", "pricing"):
+            nested = value.get(nested_key)
+            if not isinstance(nested, Mapping):
+                continue
+            if bps is None:
+                for key in ("fee_bps", "bps", "service_fee_bps",
+                            "platform_fee_bps"):
+                    if key in nested:
+                        bps = _fee_bps_value(nested.get(key))
+                        if bps is not None:
+                            break
+            if mode_raw is None:
+                mode_raw = nested.get("fee_mode") or nested.get("mode")
+            if source_raw is None:
+                source_raw = nested.get("source")
+        if bps is None:
+            return None
+        if mode_raw is None:
+            mode_raw = value.get("fee_mode") or value.get("mode")
+        if source_raw is None:
+            source_raw = value.get("source") or value.get("fee_source")
+        mode = (str(mode_raw).strip().lower()
+                if isinstance(mode_raw, str) and mode_raw.strip() else "add")
+        source = (str(source_raw) if isinstance(source_raw, str) and source_raw
+                  else "server_metadata")
+        return int(bps), mode, source
+    if isinstance(value, (tuple, list)) and value:
+        bps = _fee_bps_value(value[0])
+        if bps is None:
+            return None
+        mode = (str(value[1]).strip().lower()
+                if len(value) > 1 and isinstance(value[1], str) and value[1].strip()
+                else "add")
+        source = (str(value[2]) if len(value) > 2 and value[2]
+                  else "server_metadata")
+        return bps, mode, source
+    bps = _fee_bps_value(value)
+    if bps is not None:
+        return bps, "add", "server_metadata"
+    return None
+
+
+def _find_fee_snapshot(value: Any, *, depth: int = 0) -> tuple[int, str, str] | None:
+    """在快照/状态元数据里找服务端费率快照（找不到返回 None，不猜）。"""
+    if depth > 4:
+        return None
+    parsed = _parse_fee_snapshot(value)
+    if parsed is not None:
+        return parsed
+    if not isinstance(value, Mapping):
+        return None
+    for key in ("fee_snapshot", "service_fee_snapshot", "billing", "pricing",
+                "fee", "cloud", "metadata", "bids", "quote", "quotes",
+                "quote_snapshot", "policy", "config", "source"):
+        if key in value:
+            found = _find_fee_snapshot(value.get(key), depth=depth + 1)
+            if found is not None:
+                return found
+    return None

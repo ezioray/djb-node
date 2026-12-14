@@ -208,11 +208,11 @@ class SealedReceiptBuffer:
         return value
 
     def ack(self, receipt_ids: list[str]) -> int:
-        removed = 0
+        acked = 0
         for receipt_id in receipt_ids:
-            if self.store.delete_receipt(receipt_id):
-                removed += 1
-        return removed
+            if self.store.ack_receipt(receipt_id):
+                acked += 1
+        return acked
 
     def retry(self, receipt_id: str, *, attempts: int, next_at: str | None,
               error: str | None = None) -> None:
@@ -247,4 +247,4 @@ class SealedReceiptBuffer:
         return self.store.stale_receipt_count()
 
     def count(self) -> int:
-        return self.store.receipt_count()
+        return self.store.pending_receipt_count()

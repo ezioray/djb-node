@@ -958,22 +958,49 @@ UPSTREAM_BID_FLAG = "client.upstream.bid_report.enabled"
 #: 这里的常量只用于「设价前的告知弹窗」与界面说明；成交时以服务端快照为准。
 SERVICE_FEE_BPS = 1500
 SERVICE_FEE_SOURCE = "service_policy_default"
+#: 最近一次服务端报价快照（QuoteAck 的 fee_mode/fee_bps）在本机 kv 的落点（0.7.4）。
+FEE_SNAPSHOT_KV = "billing/fee_snapshot"
 
 
-def service_fee_percent() -> float:
-    """费率百分比（15.0）。界面上用 ``{:.4g}`` 打印，别写死「15%」两处。"""
-    return SERVICE_FEE_BPS / 100.0
+def service_fee_percent(fee_bps: object = None) -> float:
+    """费率百分比（默认 15.0）；有服务端快照时传快照 bps，界面别写死「15%」。"""
+    return (SERVICE_FEE_BPS if fee_bps is None else int(fee_bps)) / 100.0
 
 
-def customer_pay_text(ask: object) -> str:
-    """给一个供方报价，算出「客户实付」的展示文本（两位小数，算不出就给「—」）。"""
+def customer_pay_text(ask: object, fee_bps: object = None) -> str:
+    """给一个供方报价，算出「客户实付」的展示文本（两位小数，算不出就给「—」）。
+
+    ``fee_bps`` 缺省用默认策略；传服务端快照 bps 时按快照算（多 0.01 舍入）。
+    """
     try:
         from decimal import Decimal, ROUND_HALF_UP
+        bps = SERVICE_FEE_BPS if fee_bps is None else int(fee_bps)
         base = Decimal(str(ask))
-        paid = (base * (Decimal(10000 + SERVICE_FEE_BPS) / Decimal(10000)))
+        paid = (base * (Decimal(10000 + bps) / Decimal(10000)))
         return str(paid.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
     except Exception:                                     # pragma: no cover - 坏输入
         return "—"
+
+
+def read_fee_snapshot(store: object) -> tuple[int, str, str]:
+    """读本机缓存的服务端费率快照；读不到/坏值回退默认策略（返回 bps, mode, source）。"""
+    default = (SERVICE_FEE_BPS, "add", SERVICE_FEE_SOURCE)
+    if store is None:
+        return default
+    try:
+        raw = store.get_kv(FEE_SNAPSHOT_KV, None)
+    except Exception:
+        return default
+    if not isinstance(raw, dict):
+        return default
+    bps = raw.get("fee_bps")
+    if isinstance(bps, bool) or not isinstance(bps, int) or not 0 <= bps <= 10000:
+        return default
+    mode = raw.get("fee_mode")
+    mode = str(mode).strip().lower() if isinstance(mode, str) and mode.strip() else "add"
+    source = raw.get("source")
+    source = str(source) if isinstance(source, str) and source else "server_metadata"
+    return int(bps), mode, source
 UPSTREAM_BID_REPORT_PATHS: tuple[str, ...] = (
     "/api/v1/schedule/quotes",
 )

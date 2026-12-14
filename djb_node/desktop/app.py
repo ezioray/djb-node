@@ -2757,6 +2757,15 @@ class DesktopApp:
         except Exception:                              # pragma: no cover - 控件已销毁
             pass
 
+    def _placeholder_active_set(self) -> set[str]:
+        """懒初始化占位态集合：部分测试/回放路径用 ``DesktopApp.__new__`` 装配，
+        没跑 ``__init__`` 时也不能炸（这只是状态查询，不该要求整窗先构造）。"""
+        active = self.__dict__.get("_placeholder_active")
+        if not isinstance(active, set):
+            active = set()
+            self._placeholder_active = active
+        return active
+
     def _remember_form_values(self) -> None:
         """把**当前页**输入框里的值存进 ``_form_keep``（重画前调用；CR-20261119 F2）。
 
@@ -2770,8 +2779,9 @@ class DesktopApp:
             return
         skip = getattr(self, "_forget_keys", set()) or set()
         values: dict[str, str] = {}
+        active = self._placeholder_active_set()
         for key, entry in entries.items():
-            if key in skip or key in self._placeholder_active:
+            if key in skip or key in active:
                 continue
             try:
                 values[str(key)] = str(entry.get())
@@ -4039,7 +4049,7 @@ class DesktopApp:
                 continue
             value = str(vector.get(key) or "")
             self._placeholders.pop(key, None)
-            self._placeholder_active.discard(key)
+            self._placeholder_active_set().discard(key)
             variable.set(value)
             entry = self._entries.get(key)
             if entry is not None:
@@ -4436,7 +4446,7 @@ class DesktopApp:
             # F2：**本页**刚刚填过的值优先（客户点按钮/等刷新都不该把它抹掉）；
             # 只认本页暂存，不读配置、不跨页串值。
             kept = (self._form_keep.get(self._render_view_key) or {})
-            if field.key in self._placeholder_active:
+            if field.key in self._placeholder_active_set():
                 kept = dict(kept)
                 kept.pop(field.key, None)
             initial = kept[field.key] if field.key in kept else ("" if empty else field.value)
@@ -4454,7 +4464,7 @@ class DesktopApp:
             placeholder = str(getattr(field, "placeholder", "") or "")
             if not placeholder:
                 self._placeholders.pop(field.key, None)
-                self._placeholder_active.discard(field.key)
+                self._placeholder_active_set().discard(field.key)
             if placeholder and not initial:
                 self._show_placeholder(field.key, entry, variable, placeholder)
                 entry.bind("<FocusIn>",
@@ -4526,7 +4536,7 @@ class DesktopApp:
     def _show_placeholder(self, key: str, entry: Any, variable: Any, text: str) -> None:
         """显示灰色占位（不写草稿；聚焦/输入时由绑定清掉）。"""
         self._placeholders[str(key)] = str(text)
-        self._placeholder_active.add(str(key))
+        self._placeholder_active_set().add(str(key))
         variable.set(str(text))
         try:
             entry.configure(foreground=dual.color("muted_text"))
@@ -4535,8 +4545,9 @@ class DesktopApp:
 
     def _clear_placeholder(self, key: str, entry: Any, variable: Any) -> None:
         text = self._placeholders.get(str(key), "")
-        was_active = str(key) in self._placeholder_active
-        self._placeholder_active.discard(str(key))
+        active = self._placeholder_active_set()
+        was_active = str(key) in active
+        active.discard(str(key))
         # 只有“这次聚焦前仍是占位态”才清空；用户手打过同值后二次聚焦不能抹掉。
         if was_active and text and str(variable.get()) == text:
             variable.set("")
@@ -4548,7 +4559,7 @@ class DesktopApp:
     def _restore_placeholder(self, key: str, entry: Any, variable: Any) -> None:
         text = self._placeholders.get(str(key), "")
         if text and not str(variable.get()).strip():
-            self._placeholder_active.add(str(key))
+            self._placeholder_active_set().add(str(key))
             variable.set(text)
             try:
                 entry.configure(foreground=dual.color("muted_text"))
@@ -4600,10 +4611,11 @@ class DesktopApp:
             _log = None
         # D4：客户按了新动作 ⇒ 上一条失败提示可以退场（新的失败会重新粘上）
         self._clear_sticky()
+        active = self._placeholder_active_set()
         for name, variable in list(self._vars.items()):
             try:
                 value = variable.get()
-                if name in self._placeholder_active:
+                if name in active:
                     value = ""                          # 灰色建议价不是用户输入，绝不提交
                 self._controller.set_draft(name, value)
             except Exception:                            # 变量随旧视图销毁：跳过，不让动作静默不执行
@@ -4612,9 +4624,9 @@ class DesktopApp:
             values: dict[str, str] = {}
             for name in ("price_in_cache_miss", "price_in_cache_hit", "price_out"):
                 variable = self._vars.get(name)
-                values[name] = ("" if variable is None or name in self._placeholder_active
+                values[name] = ("" if variable is None or name in active
                                 else str(variable.get()))
-            if not any(values.values()) and any(name in self._placeholder_active
+            if not any(values.values()) and any(name in active
                                                 for name in values):
                 self._toast("灰色建议价只会显示，不会自动保存：请点「采用建议价」，"
                             "或手动填入三价后再保存。", ok=False)
@@ -4649,7 +4661,7 @@ class DesktopApp:
                 if variable is None:
                     continue
                 self._placeholders.pop(key, None)
-                self._placeholder_active.discard(key)
+                active.discard(key)
                 variable.set(str(payload.get(key) or ""))
                 if entry is not None:
                     try:

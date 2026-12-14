@@ -85,6 +85,7 @@ __all__ = [
     "scale_value",
     "screen_size",
     "system_scale",
+    "tk_major",
     "ui_scale",
     "wheel_sequences",
     "windowingsystem",
@@ -184,8 +185,11 @@ def wheel_sequences(widget_or_root: Any = None, *,
                     windowingsystem: str | None = None) -> tuple[str, ...]:
     """本平台**实际会到货**的滚轮事件序列。
 
-    * x11：``('<Button-4>', '<Button-5>')``（Tk ``ttk/utils.tcl`` 的 X11 分支；
-      4 = 上、5 = 下 —— 这是 X11 的扩展按钮约定）。
+    * x11 + Tk 8.6：``('<Button-4>', '<Button-5>')``（Tk ``ttk/utils.tcl`` 的
+      X11 分支；4 = 上、5 = 下 —— 这是 X11 的扩展按钮约定）。
+    * x11 + Tk 9.0+：``('<MouseWheel>',)``。Tk 9 在 X11 上把真实滚轮统一成
+      ``<MouseWheel>``（``delta`` 为 ±120 的整数倍），不再发 ``Button-4/5``；
+      继续只绑 ``Button-4/5`` 会出现「事件根本没到」——页面滚不动的根因。
     * Windows/macOS：``('<MouseWheel>',)``（``delta`` 正 = 上）。
 
     只返回「会触发」的那些：在 X11 上绑 ``<MouseWheel>`` 是死代码
@@ -196,7 +200,29 @@ def wheel_sequences(widget_or_root: Any = None, *,
     ``windowingsystem="x11"``（单测/无窗口时）。
     """
     ws = windowingsystem or _ws_of(widget_or_root)
-    return ("<Button-4>", "<Button-5>") if ws == "x11" else ("<MouseWheel>",)
+    if ws == "x11" and tk_major(widget_or_root) < 9:
+        return ("<Button-4>", "<Button-5>")
+    return ("<MouseWheel>",)
+
+
+def tk_major(widget_or_root: Any) -> int:
+    """正在运行的 Tk 主版本号（取不到时返回 0）。
+
+    不能只看 ``tkinter.TkVersion``：它来自编译期绑定，宿主可能换过 Tk 库；
+    以 Tcl 解释器自报的 ``info patchlevel`` 为准（Tk 9 = "9.0.4"）。
+    ``widget_or_root`` 可以是 Tk 控件/根窗口；字符串或假对象返回 0（按 Tk 8.6 口径）。
+    """
+    interp = getattr(widget_or_root, "tk", None)
+    if interp is None:
+        return 0
+    try:
+        patchlevel = str(interp.call("info", "patchlevel"))
+    except Exception:
+        return 0
+    try:
+        return int(patchlevel.split(".", 1)[0])
+    except (TypeError, ValueError):
+        return 0
 
 
 def _ws_of(value: Any) -> str:
@@ -275,7 +301,7 @@ def bind_wheel(widget: Any, handler: Callable[[Any], Any], *, add: str = "+",
     注意：本函数只负责「绑」，不做「该不该滚」的判断；需要让位给 Treeview/Text 时
     用 :func:`bind_page_wheel`（或自行调用 :func:`is_self_scrolling`）。
     """
-    sequences = wheel_sequences(windowingsystem=windowingsystem)
+    sequences = wheel_sequences(widget, windowingsystem=windowingsystem)
     for sequence in sequences:
         widget.bind(sequence, handler, add=add)
     return sequences
@@ -320,7 +346,7 @@ def bind_page_wheel(root: Any, canvas: Any, *, units: int = 1,
     返回已绑定的序列，供测试断言「X11 上确实绑的是 Button-4/5」。
     """
     ws = windowingsystem or _windowing_system_from(root)
-    sequences = wheel_sequences(windowingsystem=ws)
+    sequences = wheel_sequences(root, windowingsystem=ws)
 
     def _on_wheel(event: Any) -> Any:
         if is_self_scrolling(getattr(event, "widget", None), skip=skip):

@@ -6,6 +6,26 @@
 > `VERSION.txt` 是**构建期生成**的（built_at / commit / platform），由 `ops/release/build/*` 写入包内，
 > 仓库里不手写 —— 手写一份静态文件会被误读成构建时间。
 
+## 0.7.4 · 2026-12-15
+
+**R2 保留 + Token Plan 向导自动步骤 + 收据本机验签 / `no_local` 修复 + 费率快照提示**
+（W3 · `CR-20261215-TONIGHT-DEV`）。无协议契约变更；只做离线开发/测试，未构建、未签名、未发布。
+
+- **Token Plan 向导**：移除 `step_explicit` 永久锁与 `step_all` 锁；按业务状态推荐下一步
+  （未绑定/无上游/无模型/未设价/完成），发现上游、保存报价、绑定、联通成功、上报成功等
+  业务成功后自动回到推荐步；保留 1 个主按钮与确认护栏。
+- **收据密钥统一**：`daemon._register` 保存云端下发的 `signing_secret`（仅本机 0600，
+  不进日志/描述）；`secure.provider_signing_key()` 用该密钥的 UTF-8 字节（与云端
+  `derive_secret(node_id)` 同口径）；旧云端未下发时保留旧随机 key 并记警告事件。
+- **本机验签与 `no_local`**：`ReceiptStatus` 可选字段（`canonical_fields` 与 W4 顶层
+  `sig_provider`/`price_micro`/`tokens`/`model`/`request_id`）接入核对；本机用节点密钥
+  复算 HMAC-SHA256 六字段，兼容缺失字段的旧接口并如实提示；平台/需方签名不宣称本机可独立验证。
+  `accepted` 后保留本地密文副本（`receipts.acked=1` 增量列，旧 0.7.3 可忽略；迁移只加列、
+  历史行不变），待发计数/退避/stale 仍只算未 ack。
+- **费率提示**：设价弹窗/CLI 优先读服务端报价快照 `fee_mode`/`fee_bps`（QuoteAck 落本机 kv），
+  读不到才回退默认 15%（`facts.SERVICE_FEE_BPS`），文案保留「以成交时服务端快照为准」。
+- **基线修复**：Tk 9 滚轮事件、字体族别名回退、桌面 `_placeholder_active` 惰性初始化。
+
 ## 0.7.3 · 2026-12-14
 
 **TokenBank 品牌统一 + V5 导航壳层 + V5 总览（CR-20261214-CLIENT-073）**。无协议契约变更

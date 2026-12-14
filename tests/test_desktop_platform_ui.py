@@ -39,14 +39,17 @@ from tests import env_missing
 class FakeTcl:
     """假的 Tcl 解释器：只回答 ``tk windowingsystem``，其余调用记账。"""
 
-    def __init__(self, windowingsystem: str = "x11") -> None:
+    def __init__(self, windowingsystem: str = "x11", patchlevel: str = "") -> None:
         self.windowingsystem = windowingsystem
+        self.patchlevel = patchlevel
         self.calls: list[tuple[object, ...]] = []
 
     def call(self, *args: object) -> str:
         self.calls.append(tuple(args))
         if tuple(args[:2]) == ("tk", "windowingsystem"):
             return self.windowingsystem
+        if tuple(args[:2]) == ("info", "patchlevel"):
+            return self.patchlevel
         return ""
 
     def has_call(self, *prefix: object) -> bool:
@@ -148,6 +151,26 @@ def test_wheel_sequences_per_platform():
     assert platform_ui.wheel_sequences("x11") == ("<Button-4>", "<Button-5>")
     assert platform_ui.wheel_sequences("win32") == ("<MouseWheel>",)
     assert platform_ui.wheel_sequences("aqua") == ("<MouseWheel>",)
+
+
+def test_wheel_sequences_x11_follows_running_tk_major():
+    """Tk 9 在 X11 上把真实滚轮改成 MouseWheel（delta ±120）；不能再只绑 Button-4/5。"""
+    root8 = FakeRoot("x11")
+    root8.tk.patchlevel = "8.6.14"
+    assert platform_ui.tk_major(root8) == 8
+    assert platform_ui.wheel_sequences(root8) == ("<Button-4>", "<Button-5>")
+
+    root9 = FakeRoot("x11")
+    root9.tk.patchlevel = "9.0.4"
+    assert platform_ui.tk_major(root9) == 9
+    assert platform_ui.wheel_sequences(root9) == ("<MouseWheel>",)
+    canvas = FakeCanvas()
+    assert platform_ui.bind_page_wheel(root9, canvas) == ("<MouseWheel>",)
+    assert set(root9.bound) == {"<MouseWheel>"}
+    handler = root9.bound["<MouseWheel>"][0]
+    assert handler(SimpleNamespace(num="??", delta=-120,
+                                   widget=FakeWidget("Frame"))) == "break"
+    assert canvas.scrolls == [(1, "units")]
 
 
 def test_normalize_wheel_x11_buttons():
@@ -536,7 +559,10 @@ def _tk_root_or_skip(what: str):
 
 
 def test_real_tk_wheel_bindings_and_scrolling():
-    """X11 上必须绑 Button-4/5，且真事件能把 Canvas 滚起来；Treeview 上不许抢。"""
+    """绑对真实会到货的滚轮序列，且真事件能把 Canvas 滚起来；Treeview 上不许抢。
+
+    Tk 8.6 的 X11 用 Button-4/5；Tk 9 的 X11 改用 MouseWheel(delta=±120)。
+    """
     tk, root = _tk_root_or_skip("真窗口滚轮")
     try:
         root.title("platform-ui-test")
@@ -556,29 +582,42 @@ def test_real_tk_wheel_bindings_and_scrolling():
         ws = platform_ui.windowingsystem(root)
         sequences = platform_ui.bind_page_wheel(root, canvas)
         assert sequences == platform_ui.wheel_sequences(root)
+        tk9_x11 = ws == "x11" and platform_ui.tk_major(root) >= 9
 
-        if ws == "x11":
+        if ws == "x11" and not tk9_x11:
             # 设计如此：X11 上不绑 MouseWheel（真实滚轮不会产生它）
             assert root.bind_all("<MouseWheel>") == ""
+            assert set(sequences) == {"<Button-4>", "<Button-5>"}
             down = ("<Button-5>", -1)
             up = ("<Button-4>", 1)
-        else:                                      # pragma: no cover - 非 Linux 宿主
+        elif tk9_x11:
+            # Tk 9 的 X11 真实滚轮是 MouseWheel；Button-4/5 反而收不到
+            assert root.bind_all("<MouseWheel>") != ""
+            assert root.bind_all("<Button-4>") == ""
+            assert sequences == ("<MouseWheel>",)
             down = ("<MouseWheel>", -120)
             up = ("<MouseWheel>", 120)
+        else:                                      # pragma: no cover - 非 Linux 宿主
+            assert set(sequences) == {"<MouseWheel>"}
+            down = ("<MouseWheel>", -120)
+            up = ("<MouseWheel>", 120)
+        x11_buttons = ws == "x11" and not tk9_x11
+        down_extra = {} if x11_buttons else {"delta": down[1]}
+        up_extra = {} if x11_buttons else {"delta": up[1]}
 
         before = canvas.yview()[0]
-        canvas.event_generate(down[0], x=10, y=10, **({} if ws == "x11" else {"delta": down[1]}))
+        canvas.event_generate(down[0], x=10, y=10, **down_extra)
         root.update()
         assert canvas.yview()[0] > before, "页面应当向下滚动"
 
         middle = canvas.yview()[0]
-        canvas.event_generate(up[0], x=10, y=10, **({} if ws == "x11" else {"delta": up[1]}))
+        canvas.event_generate(up[0], x=10, y=10, **up_extra)
         root.update()
         assert canvas.yview()[0] < middle, "页面应当向上滚回"
 
         # 指针在表格上：表格自己滚，页面不许动（这就是「互相抢」的回归点）
         canvas_before, tree_before = canvas.yview()[0], tree.yview()[0]
-        tree.event_generate(down[0], x=10, y=10, **({} if ws == "x11" else {"delta": down[1]}))
+        tree.event_generate(down[0], x=10, y=10, **down_extra)
         root.update()
         assert tree.yview()[0] > tree_before, "Treeview 自己应当滚动（TtkScrollable 类绑定）"
         assert canvas.yview()[0] == canvas_before, "页面不许跟着表格一起滚"
