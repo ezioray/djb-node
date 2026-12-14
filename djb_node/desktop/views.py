@@ -1350,7 +1350,8 @@ def _short_id(value: Any, keep: int = 8) -> str:
 
 #: 窄窗下的校验结论短名（4 个字以内，免得被列宽截断成「无副」）
 _LOCAL_CHECK_SHORT = {"match": "一致", "mismatch": "不一致",
-                      "no_local": "无副本", "unreadable": "不可读"}
+                      "no_local": "无副本", "unreadable": "不可读",
+                      "local_only": "仅本机"}
 
 
 def _local_check_text(row: Mapping[str, Any]) -> str:
@@ -1364,6 +1365,8 @@ def _local_check_text(row: Mapping[str, Any]) -> str:
         return MARK_IDLE + " 本机无副本"
     if check == "unreadable":
         return MARK_WAIT + " 本机不可读"
+    if check == "local_only":
+        return MARK_IDLE + " 仅本机（未云端比对）"
     return MARK_IDLE + " 未校验"
 
 
@@ -1716,13 +1719,18 @@ def _receipts(snapshot: Snapshot) -> View:
     verified = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "match")
     mismatch = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "mismatch")
     no_local = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "no_local")
+    local_only = sum(1 for row in raw_rows
+                     if str(row.get("local_check") or "") == "local_only")
     if not raw_rows:
         verify_meta = "没有收据可校验"
+    elif local_only == len(raw_rows):
+        verify_meta = "仅本机副本：云端受理记录暂不可用，未做云端比对"
     elif no_local == len(raw_rows):
         verify_meta = "本机无副本：云端受理 ≠ 本机校验过"
     else:
         verify_meta = "本机无副本 " + str(no_local) + " 张" + (
-            "；不一致 " + str(mismatch) + " 张" if mismatch else "")
+            "；不一致 " + str(mismatch) + " 张" if mismatch else "") + (
+            "；仅本机 " + str(local_only) + " 张" if local_only else "")
     # F39（2026-11-24 真机）：datasource 在「没有行」时把 note 也写成「还没有收据」，
     # 而空表本身已经印了一次 —— 同一句话在一页里出现两遍。空表时这条 note 与空态重复，丢掉。
     _empty = _empty_text(snapshot, "receipts", "还没有收据")
@@ -2451,7 +2459,7 @@ def _token_plan(snapshot: Snapshot) -> View:
     _step_primary = {1: "token_plan.bind_node", 2: "token_plan.test_connectivity",
                      3: "token_plan.discover", 4: "token_plan.save_price",
                      5: "token_plan.report"}
-    if step:
+    if step and not retired:
         _primary_key = _step_primary[step]
     _secondary_key = ""
     if not ui_v2:

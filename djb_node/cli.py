@@ -408,8 +408,24 @@ def _recover_client_key(*, config: ClientConfig, credentials: CredentialStore,
             "节点身份变化，请联系支持（本机节点与云端返回的节点不一致）；"
             "下一步：先把这句话截图给客服，不要重复绑定",
             code=50001, details={"recovery": "node_id_mismatch"})
-    credentials.set_node(new_node_id, new_key)
+    signing_secret = result.get("signing_secret")
+    if isinstance(signing_secret, str) and signing_secret.strip():
+        credentials.set_node(new_node_id, new_key, signing_secret=signing_secret)
+    else:
+        credentials.set_node(new_node_id, new_key)
+    _notify_daemon_credentials_changed(credentials.paths)
     return result
+
+
+def _notify_daemon_credentials_changed(paths: Paths) -> None:
+    """凭据文件被 CLI 改写后，尽力通知运行中的 daemon 重载（无 daemon 时静默忽略）。
+
+    不打印、不阻断命令结果：daemon reload 会把新的 client_key 与供方签名工厂同步到内存。
+    """
+    try:
+        ControlClient(paths).call({"cmd": "reload"}, timeout=2.0)
+    except Exception:                                  # noqa: BLE001 - 离线/未启动都正常
+        pass
 
 
 def _with_revoked_key_recovery(operation: Callable[[], Any], *, config: ClientConfig,
@@ -457,6 +473,7 @@ def cmd_auth(args: argparse.Namespace) -> int:
         if not value:
             raise UsageError("密钥为空")
         credentials.set_client_key(value)
+        _notify_daemon_credentials_changed(paths)
         print("已保存客户端密钥（0600 文件，未写入日志/数据库）")
         return 0
     if getattr(args, "recover", False):
@@ -488,6 +505,7 @@ def cmd_auth(args: argparse.Namespace) -> int:
             expected_node_id=node_id, api=api)
         new_key = str(result.get("client_key"))
         credentials.set_client_key(new_key)
+        _notify_daemon_credentials_changed(paths)
         _emit({"node_id": node_id, "rotated": True,
                "previous_key_expires_at": result.get("previous_key_expires_at"),
                "key_prefix": result.get("key_prefix"), "recovered": recovered},

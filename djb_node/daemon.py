@@ -623,6 +623,10 @@ class Daemon:
                 # 兼容旧云端（注册响应无 signing_secret）：保留现有密钥/旧随机回退，
                 # 明确记警告，不静默假装已统一为节点派生密钥。
                 self.credentials.set_node(node_id, client_key)
+                # 即使响应没有 secret，也要按当前凭据重建工厂：换 node_id 时
+                # set_node 已清掉旧 secret，若继续用旧工厂会拿旧节点密钥签新节点收据。
+                self.factory = ReceiptFactory(self.credentials.provider_signing_key(),
+                                              clock=self._now)
                 event("daemon.signing_secret_missing", level="warning", node_id=node_id)
             event("daemon.registered", node_id=node_id, state=result.get("state"))
         else:
@@ -913,6 +917,20 @@ class Daemon:
         # 上游地址：manager 每次都读 store，换实例只为把「已重载」这件事做实
         self.upstreams = UpstreamManager(self.store, self.credentials, http=self.http)
         upstream_count = len(self.upstreams.list())
+        # 凭据文件可能被 `djb auth --recover/--pair/--set-key` 跨进程改写：
+        # 重载时同步 client_key 与供方签名工厂，避免运行中的 daemon 继续用旧钥。
+        try:
+            current_key = self.credentials.client_key()
+            if (self.api is not None and current_key
+                    and getattr(self.api, "client_key", None) != current_key):
+                self.api.client_key = current_key
+                applied.append("credentials:client_key")
+            provider_key, _source = self.credentials.provider_signing_key_info()
+            if provider_key is not None and provider_key != self.factory.provider_key:
+                self.factory = ReceiptFactory(provider_key, clock=self._now)
+                applied.append("credentials:signing_key")
+        except Exception as exc:                           # pragma: no cover - 防御
+            notes.append("凭据刷新失败：" + (str(exc) or type(exc).__name__))
         applied.extend(self._apply_subsystem_toggles(fresh))
         self._reload_count += 1
         fingerprint = sha256_hex(json.dumps(fresh.to_dict(), sort_keys=True,
@@ -1997,6 +2015,13 @@ class Daemon:
     # ── 收据
     def _flush_receipts(self, now: datetime) -> None:
         self._next_receipt_flush_at = now + timedelta(seconds=30)
+        try:
+            purged = self.store.purge_acked_receipts(
+                now - timedelta(days=facts.RECEIPT_ACKED_RETENTION_DAYS))
+            if purged:
+                event("receipts.acked_purged", count=len(purged))
+        except Exception:                                  # 清理失败不影响收据上报
+            event("receipts.acked_purge_failed", level="warning")
         marked = self.buffer.mark_stale_expired(now=now)
         if marked:
             # Lead 2026-10-24 裁决（CR-2）：超 24 h 不丢弃，标 stale + 停接单 + 退避重推
@@ -2049,8 +2074,7 @@ class Daemon:
         from .backoff import Backoff
         for item in batch:
             receipt_id = str(item.get("receipt_id"))
-            row = next((candidate for candidate in self.store.receipts(limit=10000)
-                        if candidate.receipt_id == receipt_id), None)
+            row = self.store.receipt(receipt_id)
             attempts = (row.attempts if row else 0) + 1
             decision = Backoff(now=self._now).after_failure(attempts, now=now)
             self.buffer.retry(receipt_id, attempts=attempts,

@@ -184,10 +184,8 @@ class SealedReceiptBuffer:
                                       buffered_at=iso(self._now()))
 
     def get(self, receipt_id: str) -> dict[str, Any] | None:
-        for row in self.store.receipts(limit=10000):
-            if row.receipt_id == receipt_id:
-                return self._open(row.sealed)
-        return None
+        row = self.store.receipt(receipt_id)
+        return self._open(row.sealed) if row is not None else None
 
     def pending(self, *, limit: int = facts.RECEIPT_BATCH_MAX,
                 now: datetime | None = None) -> list[dict[str, Any]]:
@@ -206,6 +204,10 @@ class SealedReceiptBuffer:
         if not isinstance(value, dict):
             raise crypto.TamperError("收据载荷不是对象")
         return value
+
+    def decode(self, sealed: str) -> dict[str, Any]:
+        """解开一行已密封收据（不查库；坏密文/换密钥抛 ``TamperError``）。"""
+        return self._open(sealed)
 
     def ack(self, receipt_ids: list[str]) -> int:
         acked = 0

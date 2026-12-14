@@ -870,6 +870,23 @@ class Store:
             (int(limit),)).fetchall()
         return [_row_to_receipt(row) for row in rows]
 
+    def receipt(self, receipt_id: str) -> ReceiptRow | None:
+        """按收据号直查（含已 ack 的本地副本；不依赖 ``limit`` 扫描窗口）。"""
+        row = self.connect().execute(
+            "SELECT * FROM receipts WHERE receipt_id = ?", (str(receipt_id),)).fetchone()
+        return _row_to_receipt(row) if row is not None else None
+
+    def recent_receipts(self, limit: int = 200) -> list[ReceiptRow]:
+        """最近 ``limit`` 条本机收据（按 buffered_at 倒序，含已 ack 本地副本）。
+
+        与 ``receipts()`` 的升序/旧行优先语义互补；供桌面最近收据与本地回退列表使用，
+        避免保留 acked 行后旧行把新行挤出窗口。
+        """
+        rows = self.connect().execute(
+            "SELECT * FROM receipts ORDER BY buffered_at DESC, receipt_id DESC LIMIT ?",
+            (int(limit),)).fetchall()
+        return [_row_to_receipt(row) for row in rows]
+
     def pending_receipts(self, now: datetime | None = None, limit: int = 500) -> list[ReceiptRow]:
         moment = iso(now or self._now())
         rows = self.connect().execute(
@@ -937,6 +954,23 @@ class Store:
         limit = iso(cutoff)
         rows = self.connect().execute(
             "SELECT receipt_id FROM receipts WHERE buffered_at < ? AND acked = 0",
+            (limit,)).fetchall()
+        ids = [str(row[0]) for row in rows]
+        if ids:
+            with self._conn() as connection:
+                connection.executemany("DELETE FROM receipts WHERE receipt_id = ?",
+                                       [(item,) for item in ids])
+        return ids
+
+    def purge_acked_receipts(self, cutoff: datetime) -> list[str]:
+        """清理超过保留期的**已 ack** 本地密文副本（只删 acked=1，不碰 pending/账本）。
+
+        0.7.4 起 ack 不再删除本地副本；不设保留期会让 receipts 表无限增长，并拖慢
+        本机校验/重试查询。保留期只影响本地可校验副本，云端收据列表不受影响。
+        """
+        limit = iso(cutoff)
+        rows = self.connect().execute(
+            "SELECT receipt_id FROM receipts WHERE buffered_at < ? AND acked = 1",
             (limit,)).fetchall()
         ids = [str(row[0]) for row in rows]
         if ids:

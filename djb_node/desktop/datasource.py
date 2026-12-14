@@ -960,9 +960,10 @@ class LocalDataSource:
                 row.setdefault("local_check", _receipt_local_check(
                     row, own.get(str(row.get("receipt_id") or ""))))
         elif rows:
-            # 行本来就来自本机：它们就是本机数据，「有没有副本」这问题不成立
+            # 行本来就来自本机（云端不可用回退）：没有云端受理记录可比对，
+            # 不能说「一致/已验证」；如实标 local_only，由视图写「仅本机」。
             for row in rows:
-                row["local_check"] = "match" if origin == "local" else "no_local"
+                row["local_check"] = "local_only" if origin == "local" else "no_local"
         if not rows and not local_ok:
             # 两边都读不到：不能说「0 张」，那是把缺数据说成零
             raise ProviderError("；".join(filter(None, (note, local_note))),
@@ -993,14 +994,20 @@ class LocalDataSource:
 
             buffer = SealedReceiptBuffer(store, CredentialStore(Paths(str(self._home))).buffer_key())
             rows: list[dict[str, Any]] = []
-            for item in store.receipts(limit=200):
+            recent = getattr(store, "recent_receipts", None)
+            items = (recent(limit=200) if callable(recent)
+                     else store.receipts(limit=200))
+            for item in items:
                 receipt_id = str(getattr(item, "receipt_id", "") or "")
                 try:
-                    decoded = buffer.get(receipt_id) if receipt_id else None
+                    decoded = buffer.decode(item.sealed) if receipt_id else None
                 except Exception:                    # 单条解不开只影响这一条，别整库判死
                     decoded = None
                 if isinstance(decoded, Mapping):
-                    rows.append(dict(decoded))
+                    row = dict(decoded)
+                    row.setdefault("buffered_at", str(getattr(item, "buffered_at", "") or ""))
+                    row.setdefault("created_at", row["buffered_at"])
+                    rows.append(row)
                 else:
                     # 有密封行但解不开（密钥换了 / 数据坏了）：标成 sealed_only，
                     # 由比对逻辑说「本机不可读」，而不是假装「本机没有副本」。

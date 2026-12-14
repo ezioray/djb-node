@@ -571,3 +571,186 @@ def test_client_version_is_0_7_4_and_contract_untouched():
     assert facts.CLIENT_VERSION == "0.7.4"
     root = Path(__file__).resolve().parents[1]
     assert 'version = "0.7.4"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+
+
+# ─────────────────────────────────────────────── 审计修复：acked 本地副本不截断新收据
+def test_buffer_get_finds_receipt_beyond_old_scan_window(store):
+    """旧实现只扫 receipts(limit=10000)：超过 1 万行旧收据后新收据 get 返回 None。"""
+    key = new_key()
+    buffer = SealedReceiptBuffer(store, key)
+    receipt = _sample_receipt("r-new", "t-new")
+    assert buffer.enqueue(receipt) is True
+    connection = store.connect()
+    connection.executemany(
+        "INSERT INTO receipts (receipt_id, sealed, buffered_at, attempts, acked)"
+        " VALUES (?,?,?,?,1)",
+        [("old-%05d" % index, "dummy", "2026-01-01T00:00:00+00:00", 0)
+         for index in range(10005)])
+    connection.commit()
+    assert store.receipt("r-new") is not None
+    assert buffer.get("r-new") == receipt
+
+
+def test_acked_retention_purges_only_expired_acked_rows(store, clock):
+    key = new_key()
+    buffer = SealedReceiptBuffer(store, key, now=clock)
+    done = _sample_receipt("r-done", "t1")
+    pending = _sample_receipt("r-pending", "t2")
+    assert buffer.enqueue(done) is True
+    assert buffer.ack(["r-done"]) == 1
+    assert buffer.enqueue(pending) is True
+    from datetime import timedelta
+    later = clock.current + timedelta(days=facts.RECEIPT_ACKED_RETENTION_DAYS + 1)
+    purged = store.purge_acked_receipts(later)
+    assert purged == ["r-done"]
+    assert store.receipt("r-done") is None
+    assert store.receipt("r-pending") is not None
+    assert buffer.get("r-pending") == pending
+
+
+def test_local_receipts_use_newest_rows_after_acked_retention(tmp_path):
+    """保留 acked 行后，本地回退列表必须取最新 200 条（旧实现按升序被旧行占满）。"""
+    from djb_node.desktop.datasource import LocalDataSource
+    from djb_node.store import Store as StoreCls
+
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    store = StoreCls.create(paths.db_file, version="0.1.0")
+    buffer = SealedReceiptBuffer(store, CredentialStore(paths).buffer_key())
+    for index in range(210):
+        receipt = _sample_receipt("r-%04d" % index, "t-%04d" % index)
+        assert buffer.enqueue(receipt) is True
+    rows, note, readable = LocalDataSource(home=tmp_path)._local_receipts()
+    assert note == "" and readable is True
+    ids = [row["receipt_id"] for row in rows]
+    assert len(ids) == 200
+    assert ids[0] == "r-0209" and "r-0000" not in ids
+    assert rows[0].get("created_at")
+    store.close()
+
+
+# ─────────────────────────────────────────────── 审计修复：signing_secret 跨节点/恢复/重载
+def test_set_node_clears_stale_signing_secret_only_when_node_changes(tmp_path):
+    paths = Paths(str(tmp_path))
+    paths.prepare()
+    credentials = CredentialStore(paths)
+    secret = "ab" * 32
+    credentials.set_node("node-a", "ck_a", signing_secret=secret)
+    credentials.set_node("node-a", "ck_a2")             # 同节点无新 secret：保留
+    assert credentials.provider_signing_secret() == secret
+    credentials.set_node("node-b", "ck_b")              # 换节点无新 secret：清除旧密钥
+    assert credentials.provider_signing_secret() is None
+    key = credentials.provider_signing_key()
+    assert len(key) == 32 and key != secret.encode("utf-8")
+    assert credentials.provider_signing_key_info()[1] == "local"
+
+
+def test_daemon_register_new_node_without_secret_rebuilds_factory(
+        paths, store, credentials, mock, clock):
+    from tests.test_daemon import _add_upstream, _daemon
+
+    old_secret = "ab" * 32
+    credentials.set_node("n_old", "ck_old", signing_secret=old_secret)
+    mock.register_signing_secret = None
+    _add_upstream(store, mock)
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    assert daemon.factory.provider_key == old_secret.encode("utf-8")
+    daemon.api = daemon._api_factory(mock.base_url, None)
+    assert daemon._register() is True
+    assert credentials.node_id() == mock.register_node_id != "n_old"
+    assert credentials.provider_signing_secret() is None
+    assert daemon.factory.provider_key == credentials.provider_signing_key()
+    assert daemon.factory.provider_key != old_secret.encode("utf-8")
+
+
+def test_recover_saves_signing_secret_when_cloud_returns_it(
+        home, mock_server, capsys):
+    from djb_node.cli import main
+    from tests.mock_m02 import CLIENT_KEY, NODE_ID
+
+    assert main(["init", "--no-env", "--gateway", mock_server.base_url]) == 0
+    paths = Paths(str(home))
+    credentials = CredentialStore(paths)
+    credentials.set_node(NODE_ID, CLIENT_KEY)
+    recovered_key = "ck_recovered_0123456789abcdef"
+    secret = "ef" * 32
+    mock_server.register_client_key = recovered_key
+    mock_server.register_signing_secret = secret
+    capsys.readouterr()
+    assert main(["auth", "--recover", "--json"]) == 0
+    assert credentials.client_key() == recovered_key
+    assert credentials.provider_signing_secret() == secret
+
+
+def test_reload_refreshes_credentials_and_signing_factory(
+        paths, store, credentials, mock, clock):
+    from tests.test_daemon import _daemon
+    from tests.mock_m02 import CLIENT_KEY, NODE_ID
+
+    old_secret = "ab" * 32
+    new_secret = "cd" * 32
+    credentials.set_node(NODE_ID, CLIENT_KEY, signing_secret=old_secret)
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    daemon.api = daemon._api_factory(mock.base_url, CLIENT_KEY)
+    credentials.set_node(NODE_ID, "ck_rotated_0123456789abcdef",
+                         signing_secret=new_secret)
+    result = daemon.reload_config()
+    assert result["ok"] is True
+    assert "credentials:client_key" in result["applied"]
+    assert "credentials:signing_key" in result["applied"]
+    assert daemon.api.client_key == "ck_rotated_0123456789abcdef"
+    assert daemon.factory.provider_key == new_secret.encode("utf-8")
+
+
+# ─────────────────────────────────────────────── 审计修复：清退节点 ui_v2 主按钮 / 离线校验口径
+def test_retired_ui_v2_primary_action_is_reset_not_disabled_bind():
+    from djb_node.desktop import views as vw
+    from tests.test_tokenplan_ui_v2_20261211 import _snapshot
+
+    snapshot = _snapshot(bound=True, step=0, step_explicit=False, ui_v2=True)
+    access = dict(snapshot.sections["access"])
+    access["daemon"] = {"reason_code": "retired", "reason": "已清退"}
+    snapshot.sections["access"] = access
+    view = vw._token_plan(snapshot)
+    core = [action for action in view.actions if action.group == "当前步骤"]
+    assert core and core[0].key == "token_plan.goto_access_reset"
+    assert core[0].primary is True and core[0].enabled is True
+    assert all(not (action.primary and not action.enabled) for action in view.actions)
+
+
+def test_offline_local_only_receipts_are_not_counted_as_verified(monkeypatch, tmp_path):
+    from djb_node.desktop import datasource as ds
+    from djb_node.desktop import views as vw
+    from djb_node.desktop.datasource import LocalDataSource
+    from tests.test_desktop_nodecloud import _seed_local_receipt
+
+    _seed_local_receipt(tmp_path, "r1", "t1", signature_hex="a" * 64)
+    source = LocalDataSource(home=tmp_path)
+
+    def _offline(*_args, **_kwargs):
+        raise ds.ProviderError("offline")
+
+    monkeypatch.setattr(source, "_cloud_pages", _offline)
+    section = source._receipts()
+    assert section["origin"] == "local"
+    assert section["rows"][0]["local_check"] == "local_only"
+    snapshot = ds.Snapshot({"receipts": section})
+    assert vw._overview_verify(snapshot) == ("0 / 1 通过", "muted")
+    text = vw._receipts(snapshot).plain_text()
+    assert "仅本机（未云端比对）" in text
+    assert "仅本机副本" in text
+
+
+def test_daemon_flush_purges_expired_acked_local_copies(
+        paths, store, credentials, mock, clock):
+    from datetime import timedelta
+    from tests.test_daemon import _daemon
+
+    buffer = SealedReceiptBuffer(store, credentials.buffer_key(), now=clock)
+    receipt = _sample_receipt("r-old", "t-old")
+    assert buffer.enqueue(receipt) is True
+    assert buffer.ack(["r-old"]) == 1
+    daemon = _daemon(paths, store, credentials, mock, clock=clock)
+    later = clock.current + timedelta(days=facts.RECEIPT_ACKED_RETENTION_DAYS + 1)
+    daemon._flush_receipts(later)
+    assert store.receipt("r-old") is None

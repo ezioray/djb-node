@@ -143,6 +143,8 @@ HEARTBEAT_MAX_S = 60
 HEARTBEAT_MIN_S = 5              # 服务端限流：每节点 5 s 一次（M02 facts，客户端不得抢跑）
 HEARTBEAT_FAIL_CONSERVATIVE_AFTER = 3
 RECEIPT_BUFFER_MAX_AGE_S = 24 * 3600
+RECEIPT_ACKED_RETENTION_DAYS = 7
+"""已 ack 本地密文副本保留天数（0.7.4）：超期由 daemon 清理；云端收据不受影响。"""
 RECEIPT_BATCH_MAX = 500          # spec ReceiptBatchRequest.maxItems
 RECEIPT_BATCH_MIN = 1
 YIELD_DRAIN_MAX_S = 10           # 让路在途让出 ≤10 s

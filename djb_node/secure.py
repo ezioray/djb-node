@@ -74,6 +74,7 @@ class CredentialStore:
         if not node_id or not client_key:
             raise AuthError("node_id / client_key 不能为空")
         data = self._load_all()
+        previous_node_id = data.get("node_id")
         data["node_id"] = node_id
         data["client_key"] = client_key
         if signing_secret is not None:
@@ -82,6 +83,10 @@ class CredentialStore:
             # 注册响应下发的节点供方签名密钥（= 云端 derive_secret(node_id)）。
             # 与 client_key 一样只落 0600 凭据文件，绝不进日志/诊断/事件。
             data["signing_secret"] = signing_secret
+        elif previous_node_id and previous_node_id != node_id:
+            # 换节点身份且新响应没带 secret：旧 secret 属于旧 node_id，必须清掉，
+            # 否则会用旧节点密钥给新节点收据签名（云端按新 node_id 派生密钥验签必拒）。
+            data.pop("signing_secret", None)
         data["key_issued_at"] = iso(utcnow())
         self._save_all(data)
 
