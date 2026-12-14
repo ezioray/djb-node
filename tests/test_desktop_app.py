@@ -341,26 +341,33 @@ def test_numeric_columns_flags_money_and_tokens_not_ids():
 
 
 # ── 真窗口：分组头 / 13 项 / 滚动条只在溢出时出现 / 内容宽不变量 / 键盘
-def test_sidebar_renders_the_five_group_ia_baseline(tmp_path, monkeypatch):
-    """第三轮：默认走方案 A（5 组 13 页），分组头/顺序/标题全部来自 ``ia``。"""
+def test_sidebar_renders_the_four_group_ia_baseline(tmp_path, monkeypatch):
+    """V5（CR-20261208 A2）：置顶总览 + 4 组 13 页，分组头/顺序/标题全部来自 ``ia``。"""
     monkeypatch.delenv("DJB_UI_IA", raising=False)
     app, root = _window_app(tmp_path, 1440)
     try:
         from djb_node.desktop import ia
 
         assert list(app._nav_section_headers) == [s.key for s in ia.IA_SECTIONS_SHARE]
-        assert len(app._nav_section_headers) == 5
+        assert len(app._nav_section_headers) == 4
         assert list(app._nav_buttons) == list(app._ia_order)
         assert list(app._ia_order) == list(ia.flat_keys())
-        assert app._ia_order[0] == "token_plan"                 # NAV-RESTORE：Token Plan 置顶
+        assert app._ia_order[0] == "overview"                   # V5：总览置顶独立项
+        assert app._ia_order[1] == "token_plan"                 # 主路径紧随其后
         assert list(app._ia_order).index("gpu") == 10
+        # 置顶独立项：不套分类框、没有分组头，但按钮在（且常驻可见）
+        assert app._nav_buttons["overview"].winfo_ismapped()
+        assert "" not in app._nav_section_bodies
         for section in ia.IA_SECTIONS_SHARE:
             header = app._nav_section_headers[section.key]
-            # D17 起成员装在每组自己的 body 帧里；body 与 header 同属 _nav_inner，
+            # D17 起成员装在每组自己的 body 帧里；body 与 header 同属分组框，
             # 用同一父容器内的 y 比较「组标题在成员之上」，不依赖屏幕窗口位置。
             body = app._nav_section_bodies[section.key]
             assert body.winfo_y() > header.winfo_y()
             assert body.winfo_ismapped()
+            # 框式分组：组标题与成员都装在 NavGroup（圆角 14）里
+            assert isinstance(header.master, app._kit.NavGroup)
+            assert body.master is header.master
         # GPU 带 BETA 徽标（等宽 micro 档的右侧计数位），其它 12 项没有
         assert app._nav_buttons["gpu"].count == "BETA"
         assert [k for k, item in app._nav_buttons.items() if item.count] == ["gpu"]
@@ -532,7 +539,7 @@ def test_content_width_follows_canvas_across_views_and_resizes(tmp_path):
 def test_page_kicker_label_shows_two_level_chinese_for_account(tmp_path, monkeypatch):
     """R2.1 ⑤：页头眉标两级中文，且**跟着当前 IA 表**走（回滚时是旧组名）。
 
-    ``account`` 在 NAV-RESTORE 表里属「系统」组、在 0.3.4 旧表里也属「系统」组——两套都要对，
+    ``account`` 在 V5 表里属「账户」组、在 0.3.4 旧表里属「系统」组——两套都要对，
     这样 ``DJB_UI_IA=legacy`` 的回滚才是真的（不是只换侧栏）。
     """
     monkeypatch.delenv("DJB_UI_IA", raising=False)
@@ -540,7 +547,7 @@ def test_page_kicker_label_shows_two_level_chinese_for_account(tmp_path, monkeyp
     try:
         app.show_view("account")
         root.update()
-        assert app._page_kicker.cget("text") == "系统 / 账户与安全"
+        assert app._page_kicker.cget("text") == "账户 / 账户与安全"
     finally:
         root.destroy()
     monkeypatch.setenv("DJB_UI_IA", "legacy")

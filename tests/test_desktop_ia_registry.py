@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""IA 骨架的可执行裁决（0.3.5 · M1-T1）。
+"""IA 骨架的可执行裁决（0.3.5 · M1-T1 → CR-20261208 A2 结构）。
 
-对应 ``reports/CLIENT-UX-20261112/02-IA-TOKENPLAN.md``：§2 方案 A（5 组、共享前置）、
-§4 兼容（13 key 不变 / ``DJB_UI_IA=legacy``）、§5 量化验收（一屏可见、GPU 不进前 5）。
+结构以 ``changes/CR-20261208-CLIENT-NAV-VISUAL.md`` §3（owner 2026-12-08 批准 A/B/C）为准：
+**4 个分组 + 1 个独立置顶项（总览）**，13 项一个不删不并。
 
 两条边界必须同时成立，因此本文件有两组互相牵制的断言：
 
-* **新表合格**：方案 A 满足全部 IA 不变量；
-* **旧表未动**：``views.NAV_SECTIONS`` 仍是 0.3.4 的 4 组 ⇒ 本轮零 UI 外观变化。
-  接线（T4）时第二组会红，那时应当**改测试**而不是改回归基线。
+* **新表合格**：A2 表满足全部 IA 不变量（``violations() == []``）；
+* **旧表未动**：``views.NAV_SECTIONS`` 仍是 0.3.4 的 4 组 ⇒ ``DJB_UI_IA=legacy`` 能原样回滚。
+  改了结构而旧表跟着变，回滚就是假的，所以这里钉死旧表。
 """
 from __future__ import annotations
 
@@ -34,53 +34,93 @@ def test_thirteen_pages_are_mounted_exactly_once():
     assert len(set(keys)) == 13
 
 
-def test_token_plan_is_pinned_to_the_top():
-    """owner 2026-12-12（NAV-RESTORE §3）：Token Plan 是全侧栏第 1 项，且仍在前 5 项内。"""
-    assert ia.index_of(ia.FOCUS_KEY) == 0
+def test_token_plan_is_one_screen_away():
+    """CR-20261208 §3：总览置顶后 token_plan 是**第 2 项**（一屏内、紧跟在总览后面）。"""
+    assert ia.index_of(ia.FOCUS_KEY) == 1
     assert ia.index_of(ia.FOCUS_KEY) < ia.MIN_GPU_INDEX
     share = ia.section_for("token_plan")
     assert (share.key, share.title) == ("share", "共享")
     assert share.keys[0] == ia.FOCUS_KEY
 
 
-def test_token_plan_leads_and_access_stays_in_share():
-    """NAV-RESTORE §3：共享组带头（token_plan → models → access）；agent 在接入组。"""
-    assert ia.index_of("token_plan") == 0
-    assert ia.index_of("token_plan") < ia.index_of("access")
-    assert ia.index_of("agent") == 8
-    assert ia.section_for("agent").key == "connect"
+def test_overview_is_pinned_above_every_group():
+    """CR-20261208 §3：「总览」是独立项——置顶、不归组、不参与折叠。
+
+    「不属于任何分组」这件事必须**同时**在两个方向上成立：它不在任何 SectionSpec 的 keys 里，
+    且 ``section_for`` 对它返回 None（否则页头眉标会凭空多出一个「诊断 /」前缀）。
+    """
+    pinned = ia.pinned_keys()
+    assert pinned == ("overview",)
+    assert ia.flat_keys()[0] == "overview"
+    assert all("overview" not in section.keys for section in ia.IA_SECTIONS_A2)
+    assert ia.section_for("overview") is None
+    assert ia.page("overview").section == ""
+
+
+def test_share_group_leads_and_agent_sits_second():
+    """CR-20261208 §3：组序 共享 / 收益 / 本机 / 账户；``agent`` 移到共享组第 2 位。
+
+    与 D17 的差别只有这一处位置变化（D17 里 agent 在「接入」组首项），
+    所以「agent 在 token_plan 之后、且同属共享组」就是这条裁决的可执行形态。
+    """
+    assert [section.key for section in ia.IA_SECTIONS_A2][0] == "share"
+    assert ia.index_of("agent") == 2
+    assert ia.section_for("agent").key == "share"
+    assert ia.index_of("agent") > ia.index_of("token_plan")
+    # access 随「本机设置」并入本机组首位（原「接入」组已解散）
+    assert ia.section_for("access").key == "machine"
+    assert ia.index_of("access") == 8
 
 
 def test_gpu_left_the_primary_path():
-    """§1/§5.3：GPU 不在前 5 项（首屏不出现 GPU 主 CTA）；D17 后落在「诊断」组。"""
+    """§1/§5.3：GPU 不在前 5 项（首屏不出现 GPU 主 CTA）；A2 落在「本机」组第 3 位。"""
     index = ia.index_of("gpu")
     assert ia.MIN_GPU_INDEX == 5
     assert index > ia.MIN_GPU_INDEX
-    assert index == 10                          # 系统组：yield(9) → gpu(10) → account/logs
-    assert ia.section_for("gpu").key == "system"
+    # 本机组 = 本机设置 / 性能基准 / GPU 监控 / 日志 ⇒ GPU 是组内第 3 项、全表第 11 项
+    assert ia.section_for("gpu").keys[2] == "gpu"
+    assert index == 10
+    assert ia.section_for("gpu").key == "machine"
 
 
 def test_gpu_is_beta_with_a_subtitle():
     gpu = ia.page("gpu")
     assert gpu.beta is True
-    assert "本机监控" in gpu.subtitle
+    assert gpu.subtitle
     assert gpu.title == "GPU 共享"
+    assert "本机监控" in gpu.subtitle
 
 
-def test_five_groups_in_the_owner_order():
-    """NAV-RESTORE（owner 2026-12-12）：五组、顺序 共享 / 运行 / 收益 / 接入 / 系统。"""
-    assert [section.key for section in ia.IA_SECTIONS_SHARE] == [
-        "share", "run", "earn", "connect", "system",
+def test_four_groups_plus_a_pinned_item():
+    """CR-20261208 §3：4 个分组 + 1 个独立项，顺序 共享 / 收益 / 本机 / 账户。"""
+    assert [section.key for section in ia.IA_SECTIONS_A2] == [
+        "share", "earn", "machine", "account",
     ]
+    assert ia.SECTION_ORDER == ("share", "earn", "machine", "account")
     # 2026-11-23 R2.1 ⑤：眉标中文化（英文残留 0 处），组名与微标同词
-    assert [section.micro for section in ia.IA_SECTIONS_SHARE] == [
-        "共享", "运行", "收益", "接入", "系统",
+    assert [section.micro for section in ia.IA_SECTIONS_A2] == [
+        "共享", "收益", "本机", "账户",
     ]
-    # 13 项一个不少；展平顺序 = CR §3 的目标顺序
+    # §4.3 的拉丁副标（8px/700 装饰位）：只做视觉分层，不参与 has_english
+    assert [section.latin for section in ia.IA_SECTIONS_A2] == [
+        "SHARE", "EARN", "MACHINE", "ACCOUNT",
+    ]
+    # 13 项一个不少：置顶项 + 4 组，组内顺序即侧栏顺序
     assert ia.flat_keys() == (
-        "token_plan", "models", "access", "overview", "bench", "tasks",
-        "receipts", "earnings", "agent", "yield", "gpu", "account", "logs",
+        "overview",
+        "token_plan", "agent", "models", "tasks",
+        "receipts", "earnings", "yield",
+        "access", "bench", "gpu", "logs",
+        "account",
     )
+
+
+def test_pinned_keys_are_empty_for_the_rollback_and_mutation_tables():
+    """置顶项只属于 A2 表：回滚表/变异表派生出来必须是空的（否则旧顺序不再等于 0.3.4）。"""
+    assert ia.pinned_keys(ia.IA_SECTIONS_LEGACY) == ()
+    assert ia.pinned_keys(()) == ()
+    assert ia.flat_keys(ia.IA_SECTIONS_LEGACY)[0] == "overview"     # 旧表里总览也在最前
+    assert ia.flat_keys(ia.IA_SECTIONS_LEGACY)[2] == "gpu"          # 但旧顺序不变
 
 
 # ────────────────────────────────────────────────────────────── 校验器不是空转
@@ -93,20 +133,13 @@ def test_five_groups_in_the_owner_order():
           ia.SectionSpec("connect", "接入", "CONNECT", ("agent", "access")),
           ia.SectionSpec("system", "系统", "SYSTEM", ("yield", "account", "logs"))),
          "GPU 在侧栏第 1 项"),
-        # 组序退回 D17（接入带头）
-        ((ia.SectionSpec("connect", "接入", "接入", ("agent",)),
-          ia.SectionSpec("share", "共享", "共享", ("token_plan", "models", "access")),
-          ia.SectionSpec("run", "运行", "运行", ("overview", "bench", "tasks")),
-          ia.SectionSpec("earn", "收益", "收益", ("receipts", "earnings")),
-          ia.SectionSpec("system", "系统", "系统", ("yield", "gpu", "account", "logs"))),
+        # token_plan 掉到 access 之后
+        ((ia.SectionSpec("share", "共享", "SHARE", ("models", "access", "token_plan")),
+          ia.SectionSpec("run", "运行", "RUN", ("overview", "bench", "tasks")),
+          ia.SectionSpec("earn", "收益", "EARN", ("receipts", "earnings")),
+          ia.SectionSpec("connect", "接入", "CONNECT", ("agent",)),
+          ia.SectionSpec("system", "系统", "SYSTEM", ("yield", "gpu", "account", "logs"))),
          "分组顺序是"),
-        # token_plan 被挤到 access 之后（不再置顶）
-        ((ia.SectionSpec("share", "共享", "共享", ("models", "access", "token_plan")),
-          ia.SectionSpec("run", "运行", "运行", ("overview", "bench", "tasks")),
-          ia.SectionSpec("earn", "收益", "收益", ("receipts", "earnings")),
-          ia.SectionSpec("connect", "接入", "接入", ("agent",)),
-          ia.SectionSpec("system", "系统", "系统", ("yield", "gpu", "account", "logs"))),
-         "共享 Token Plan 在侧栏第"),
         # token_plan 被挤出前 5 项（一屏看不见）
         ((ia.SectionSpec("connect", "接入", "接入", ("agent", "access")),
           ia.SectionSpec("share", "共享", "共享", ("models",)),
@@ -114,7 +147,7 @@ def test_five_groups_in_the_owner_order():
           ia.SectionSpec("account", "账户", "账户", ("yield", "account")),
           ia.SectionSpec("diag", "诊断", "诊断",
                          ("overview", "bench", "tasks", "gpu", "logs", "token_plan"))),
-         "共享 Token Plan 在侧栏第"),
+         "token_plan 在侧栏第"),
         # 重复挂载
         ((ia.SectionSpec("share", "共享", "SHARE", ("token_plan", "models", "access")),
           ia.SectionSpec("run", "运行", "RUN", ("overview", "bench", "tasks", "tasks")),
@@ -146,10 +179,30 @@ def test_validator_catches_mutations(table, expected):
     assert any(expected in problem for problem in problems), problems
 
 
+def test_validator_catches_a_pinned_item_that_is_also_grouped():
+    """置顶项不许两头挂：塞回分组里必须被指名（否则「独立项」只是文档上的字）。"""
+    broken = tuple(
+        ia.SectionSpec(part.key, part.title, part.micro, part.keys + ("overview",),
+                       latin=part.latin) if part.key == "machine" else part
+        for part in ia.IA_SECTIONS_A2)
+    problems = ia.violations(broken, pinned=("overview",))
+    assert any("同时出现在分组" in problem for problem in problems), problems
+    assert any("应排在最前" in problem for problem in problems), problems
+
+
+def test_validator_rejects_a_pinned_block_inside_the_group_table():
+    """``pinned=True`` 的渲染块只许 ``app.nav_plan`` 临时造，不许混进正式分组表。"""
+    broken = ia.IA_SECTIONS_A2 + (
+        ia.SectionSpec("", "", "", ("overview",), pinned=True),
+    )
+    problems = ia.violations(broken, pinned=("overview",))
+    assert any("置顶块" in problem for problem in problems), problems
+
+
 def test_validator_catches_a_page_registered_in_the_wrong_section():
     pages = dict(ia.PAGES)
-    pages["gpu"] = ia.PageSpec("gpu", "GPU 监控", "显卡监控", "share", beta=True,
-                               subtitle="GPU 监控（BETA）")
+    pages["gpu"] = ia.PageSpec("gpu", "GPU 共享", "显卡监控", "share", beta=True,
+                               subtitle="当前仅本机监控，共享能力后续开放")
     assert any("不一致" in problem for problem in ia.violations(pages=pages))
 
 
@@ -170,8 +223,8 @@ def test_legacy_table_equals_the_0_3_4_navigation():
             current.key, current.title, current.micro, current.keys)
 
 
-def test_legacy_views_table_is_untouched():
-    """legacy 回滚表仍是 4 组、GPU 仍第 3 项（回滚路径不许改）。"""
+def test_ui_appearance_is_untouched_this_slice():
+    """本轮只落数据结构：侧栏仍是 4 组、GPU 仍在第 3 项（接线前不许改外观）。"""
     assert len(views.NAV_SECTIONS) == 4
     assert views.VIEW_KEYS.index("gpu") == 2
     assert views.VIEW_KEYS.index("token_plan") == 7
@@ -188,7 +241,8 @@ def test_index_of_and_section_for_are_total_functions():
     assert ia.index_of("nope") == -1
     assert ia.section_for("nope") is None
     assert ia.section_for("token_plan").key == "share"
-    assert ia.index_of("logs") == 12
+    assert ia.index_of("logs") == 11
+    assert ia.index_of("account") == 12          # 末项仍是账户与安全
 
 
 def test_resolve_ia_defaults_to_share_and_honours_legacy():

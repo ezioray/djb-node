@@ -35,8 +35,10 @@ from typing import Any, Callable, Iterable, Sequence
 from . import theme, typography, ui_geom
 
 __all__ = [
-    "Bars", "Button", "Chip", "Divider", "Fonts", "Gauge", "Icon", "NavItem", "RoundedCard",
-    "SectionHead", "StatCell", "Switch", "apply_kit_styles", "fonts_for", "px",
+    "Bars", "Button", "Chip", "Divider", "Fonts", "Gauge", "Icon", "NAV_ITEM_HEIGHT",
+    "NAV_PALETTE", "NAV_RADIUS_GROUP", "NAV_RADIUS_ITEM", "NAV_TYPE", "NavGroup", "NavItem",
+    "RoundedCard", "SectionHead", "StatCell", "Switch", "apply_kit_styles", "fonts_for",
+    "nav_color", "nav_type", "px",
 ]
 
 
@@ -1049,14 +1051,110 @@ class SectionHead(tk.Frame):
             right(holder)
 
 
+# ─────────────────────────────────────────────────────────── 导航层视觉令牌
+#
+# CR-20261208（owner 2026-12-08 批准）§4 把侧栏从「一行字」换成「web 框框」：分类框圆角 14、
+# 条目圆角 10、白底 + 1px 描边、悬停描边转紫、选中实心紫渐变。**数值以该票 §4 与原型
+# ``reports/CLIENT-AGENT-A2-20261208/ui/v5/`` 为唯一来源**，本表逐值誊写。
+#
+# 为什么十六进制写在这里、不并进 ``theme.PALETTES``：
+#   * ``theme.PALETTES`` 被 ``tests/test_desktop_theme.py`` 逐键钉死（裁决「色板不改」），
+#     且 ``theme.py`` 是另一席位的写域（本票只准改 ia/app/ui_kit 三个文件）；
+#   * 导航层的这套值是**票面新增的设计令牌**（面/线/悬停/选中共 14 个），不是既有色板的别名。
+# 代价与出口：目前是「导航层第二套色」，夜间主题另给一套（见 ``NAV_PALETTE["night"]``）；
+# 要收口成单一色板，下一步需要 theme.py 的所有者把这几键并进 ``PALETTES`` 并复核对比度。
+NAV_PALETTE: dict[str, dict[str, str]] = {
+    "day": {
+        # 底面三层（靠明度分级：页底 < 侧栏 < 分类框 < 条目，不靠加粗边框）
+        "side": "#EFE9F8", "side_line": "#E4DCF2",
+        "group": "#F9F6FE", "group_line": "#DFD6EF",
+        "item": "#FFFFFF", "item_line": "#E6DEF3",
+        # 文字/图标
+        "item_ink": "#3A3350", "item_icon": "#6E6489",
+        "group_ink": "#6E6489", "group_latin": "#A79EBC",
+        # 悬停：描边转紫 + 底更亮 + › 淡入
+        "hover": "#FCFAFF", "hover_line": "#BFA9F0",
+        # 选中：实心紫渐变（`item.on`）+ 浅紫左条（lead 的「active 左条」八件套之一）
+        # 起点用 #5F45AE 而非票面 §4.2 的 #6B4EC4：票面 §8-5 同时要求「选中白字 ≥7:1」，
+        # 而白字在 #6B4EC4 上只有 5.98:1（算过，见报告）。两者冲突时取**可及性门**：
+        # 起点同色系压暗 11% → 7.12:1；终点 #563CA4 本来就有 8.15:1，不动。
+        "on_from": "#5F45AE", "on_to": "#563CA4", "on_line": "#4E3596",
+        "on_ink": "#FFFFFF", "on_bar": "#BFA9F0",
+        # 键盘焦点外环 / 右侧 › / 徽标 / 置灰
+        "focus": "#8A6FE0", "chevron": "#6A4FBF",
+        "badge_bg": "#F2ECFA", "badge_ink": "#6E6489", "badge_on": "#4E3596",
+        "disabled_ink": "#A79EBC", "disabled_line": "#E6DEF3",
+    },
+    "night": {
+        "side": "#12101F", "side_line": "#2A2440",
+        "group": "#191631", "group_line": "#2E2848",
+        "item": "#221D3A", "item_line": "#332C4E",
+        "item_ink": "#D3CCE8", "item_icon": "#8F86AC",
+        "group_ink": "#A49BC0", "group_latin": "#6F6690",
+        "hover": "#2A2445", "hover_line": "#6A4FBF",
+        # 同 day：起点压到「白字 7:1」以下才收（#5F47AB = 7.06:1，原 #6E52C6 只有 5.70:1）
+        "on_from": "#5F47AB", "on_to": "#4B3590", "on_line": "#8A6FE0",
+        "on_ink": "#FFFFFF", "on_bar": "#BFA9F0",
+        "focus": "#B9A6F5", "chevron": "#B9A6F5",
+        "badge_bg": "#2A2445", "badge_ink": "#A49BC0", "badge_on": "#241F3D",
+        "disabled_ink": "#6F6690", "disabled_line": "#2E2848",
+    },
+}
+
+#: 圆角（CR-20261208 §4.1）：分类框 14 / 条目 10。
+NAV_RADIUS_GROUP = 14
+NAV_RADIUS_ITEM = 10
+
+#: 字号（CR-20261208 §4.3）：品牌 13/700 · 分组标题 10.5/700（拉丁 8/700）· 条目 13/500
+#: · 页面标题 17/700。设计值（px@96dpi），取整与缩放走 ``Fonts.px``。
+#:
+#: 这是**票面指定**的第二套档位：``typography.TYPES`` 是全局字阶（body 16 / small 14 /
+#: micro 12），13 与 10.5 不在其中。改 ``typography`` = 全客户端重排，超出本票范围，
+#: 所以导航层这四档先落在本模块；收口方案见 :data:`NAV_PALETTE` 上方同款注释。
+NAV_TYPE: dict[str, float] = {
+    "brand": 13.0, "group": 10.5, "group_latin": 8.0, "item": 13.0, "title": 17.0,
+}
+
+
+def nav_color(name: str, palette: str | None = None) -> str:
+    """取导航层令牌色（``palette`` 缺省 = 当前主题；未知键直接 KeyError，不静默回默认）。"""
+    theme_name = palette or theme.current()
+    table = NAV_PALETTE.get(theme_name) or NAV_PALETTE["day"]
+    return table[str(name)]
+
+
+def nav_type(name: str, *, cjk: bool = False) -> float:
+    """取导航层字号（设计 px）。``cjk=True`` 时按 ``typography.CJK_MIN_PX`` 抬底：
+
+    CR-20261208 §4.3 的分组标题是 10.5px，而排版不变量（``typography.CJK_MIN_PX`` = 11）
+    规定中文字号不许低于 11px（10px 中文会糊）。两个都成立的做法是：拉丁副标照 8px 画，
+    中文组名抬到 11px——差 0.5px 肉眼不可辨，且不破「CJK 下限」这条全局不变量。
+    """
+    value = float(NAV_TYPE[str(name)])
+    if cjk:
+        value = max(value, float(typography.CJK_MIN_PX))
+    return value
+
+
 #: 导航项的**设计高度**（px@96dpi）。必须是不被改写的基常量（ROUND3，见 NavItem 文档）。
-NAV_ITEM_HEIGHT = 34
+#: CR-20261208 §4.4：条目高 32（原 34）。
+NAV_ITEM_HEIGHT = 32
 
 
 class NavItem(tk.Canvas):
-    """侧栏导航项：图标 + 标题 + 计数徽标；active = 浅薄荷底 + 2px 薄荷左条。
+    """侧栏导航项（CR-20261208 §4.2）：白底 1px 描边的圆角条目 + 图标 + 标题 + 计数徽标。
 
-    整项画在一块 Canvas 上（圆角 7、行高 34），宽度跟着侧栏走（``<Configure>`` 重画）。
+    三态是**画出来的**（Tk 没有 border-radius，整项画在一块 Canvas 上）：
+
+    * 默认：白底 ``item`` + 描边 ``item_line``（常驻描边 = 「这里能点」的第一信号）；
+    * 悬停：底 ``hover`` + 描边 ``hover_line``（转紫）+ 右侧 ``›`` 淡入 + ``cursor=hand2``；
+    * 选中：实心紫渐变 ``on_from→on_to`` + 描边 ``on_line`` + 白字 + 2px 浅紫左条
+      （左条是 lead 的「active 左条」八件套之一，与票面 §4.2 的实心紫在**同一个**条目上并行）；
+    * 键盘焦点：``focus`` 色 2px 外环（``takefocus=1``，Tab 可达；``<Return>``/``<space>`` 等同点击）。
+
+    置灰必须带原因：``disabled=True`` 而 ``reason`` 为空直接 ``ValueError``
+    （硬规则「不许新增点不动也不说为什么的控件」）。置灰项不抢 Tab、不切页，
+    点击时把原因回给 ``disabled_command``。
 
     **高度只能从 :data:`NAV_ITEM_HEIGHT` 派生，不许原地乘**：``HEIGHT`` 是类属性，
     曾经被 ``app._build_shell`` 写成 ``self._px(NavItem.HEIGHT)`` —— 每新建一个根窗口就
@@ -1065,10 +1163,15 @@ class NavItem(tk.Canvas):
     """
 
     HEIGHT = NAV_ITEM_HEIGHT
+    #: 条目圆角（CR-20261208 §4.1）
+    RADIUS = NAV_RADIUS_ITEM
 
     def __init__(self, master: Any, *, text: str, icon: str = "dot", count: str = "",
                  active: bool = False, ground: str | None = None,
                  command: Callable[[], None] | None = None, compact: bool = False,
+                 disabled: bool = False, reason: str = "",
+                 disabled_command: Callable[[str], None] | None = None,
+                 palette: str | None = None, radius: int | None = None,
                  **kwargs: Any) -> None:
         self.text = str(text)
         self.icon = icon
@@ -1076,9 +1179,17 @@ class NavItem(tk.Canvas):
         self.active = bool(active)
         self.compact = bool(compact)
         self.command = command
-        self.ground = ground or theme.color("surface3")
+        self.disabled = bool(disabled)
+        self.reason = str(reason or "")
+        if self.disabled and not self.reason.strip():
+            raise ValueError("导航项「" + self.text + "」置灰但没写原因：客户会以为坏了")
+        self.disabled_command = disabled_command
+        self.palette = palette
+        self.radius = int(radius or self.RADIUS)
+        self.ground = ground or nav_color("side", self.palette)
         super().__init__(master, width=190, height=self.HEIGHT, background=self.ground,
-                         bd=0, highlightthickness=0, takefocus=1, **kwargs)
+                         bd=0, highlightthickness=0,
+                         takefocus=0 if self.disabled else 1, **kwargs)
         self.bind("<Configure>", self._on_configure, add="+")
         self.bind("<Button-1>", self._click)
         self.bind("<Return>", self._click)
@@ -1087,6 +1198,7 @@ class NavItem(tk.Canvas):
         self.bind("<Leave>", lambda _e: self._hover(False))
         self.bind("<FocusIn>", lambda _e: self._redraw())
         self.bind("<FocusOut>", lambda _e: self._redraw())
+        self.configure(cursor="arrow" if self.disabled else "hand2")
         self._hot = False
         self._last_size: tuple[int, int] = (0, 0)
 
@@ -1102,14 +1214,57 @@ class NavItem(tk.Canvas):
         self.active = bool(active)
         self._redraw()
 
+    def set_disabled(self, disabled: bool, reason: str = "") -> None:
+        """运行时改置灰态（同样要求写原因）。"""
+        if disabled and not str(reason or "").strip():
+            raise ValueError("导航项「" + self.text + "」置灰但没写原因")
+        self.disabled = bool(disabled)
+        self.reason = str(reason or "")
+        try:
+            self.configure(takefocus=0 if self.disabled else 1,
+                           cursor="arrow" if self.disabled else "hand2")
+        except Exception:                          # pragma: no cover - 控件已销毁
+            pass
+        self._redraw()
+
     def _click(self, _event: Any = None) -> None:
+        if self.disabled:
+            # 置灰 ≠ 静默：把原因播报出去（状态条），客户知道为什么点不动
+            if callable(self.disabled_command):
+                self.disabled_command(self.reason)
+            return
         if callable(self.command):
             self.command()
 
     def _hover(self, hot: bool) -> None:
+        if self.disabled:
+            return
         if self._hot != hot:
             self._hot = hot
             self._redraw()
+
+    def _fill(self, x0: float, y0: float, x1: float, y1: float, r: int,
+              top: str, bottom: str) -> None:
+        """圆角矩形填充；``top != bottom`` 时画竖向渐变（选中态 6B4EC4 → 563CA4）。
+
+        渐变只画在**圆角之外的直边段**（``y0+r … y1-r``），四角保持起始色——
+        渐变跨度只有 20 级色差，角落的常量色肉眼看不出来，但不会有一个像素溢出圆角。
+        """
+        points = ui_geom.round_rect_points(x0, y0, x1, y1, r)
+        self.create_polygon(points, smooth=True, splinesteps=12, fill=top, outline="")
+        if top == bottom:
+            return
+        inner_top = y0 + r
+        inner_bottom = y1 - r
+        if inner_bottom - inner_top < 2:
+            return
+        steps = 8
+        band = (inner_bottom - inner_top) / float(steps)
+        for index in range(steps):
+            self.create_rectangle(
+                x0, round(inner_top + index * band, 1),
+                x1, round(inner_top + (index + 1) * band + 0.5, 1),
+                fill=theme.blend(top, bottom, (index + 0.5) / steps), outline="")
 
     def _redraw(self) -> None:
         fonts = fonts_for(self)
@@ -1121,50 +1276,118 @@ class NavItem(tk.Canvas):
         if width <= 4:
             return
         height = self.HEIGHT
-        if self.active:
-            fill = theme.color("mint3")
-            outline = theme.color("line2")
+        inset = EDGE_INSET
+        x0, y0, x1, y1 = inset, inset, width - inset, height - inset
+        r = max(2, min(self.radius, int((height - 2 * inset) / 2)))
+
+        if self.disabled:
+            top = bottom = nav_color("group", self.palette)
+            line = nav_color("disabled_line", self.palette)
+        elif self.active:
+            top = nav_color("on_from", self.palette)
+            bottom = nav_color("on_to", self.palette)
+            line = nav_color("on_line", self.palette)
         elif self._hot:
-            fill = theme.color("surface2")
-            outline = ""
+            top = bottom = nav_color("hover", self.palette)
+            line = nav_color("hover_line", self.palette)
         else:
-            fill = self.ground
-            outline = ""
-        if fill != self.ground or outline:
-            self.create_polygon(ui_geom.round_rect_points(EDGE_INSET, EDGE_INSET,
-                                                          width - EDGE_INSET,
-                                                          height - EDGE_INSET, 7),
-                                smooth=True, splinesteps=8, fill=fill,
-                                outline=outline or fill, width=1)
+            top = bottom = nav_color("item", self.palette)
+            line = nav_color("item_line", self.palette)
+
+        self._fill(x0, y0, x1, y1, r, top, bottom)
+        # 常驻 1px 描边（八件套 ①）：描边单独再画一遍，渐变的矩形不会盖住它
+        self.create_polygon(ui_geom.round_rect_points(x0, y0, x1, y1, r),
+                            smooth=True, splinesteps=12, fill="", outline=line, width=1)
         if self.active:
-            self.create_polygon(ui_geom.round_rect_points(0, 8, 2, height - 8, 1),
+            # 选中位置感：2px 浅紫左条（八件套 ②；与票面「实心紫」并行，不相斥）
+            self.create_polygon(ui_geom.round_rect_points(x0 + 1, 7, x0 + 3, height - 7, 1),
                                 smooth=True, splinesteps=6,
-                                fill=theme.chart("mint_bright"),
-                                outline=theme.chart("mint_bright"))
-        icon_color = theme.color("mint_text") if self.active else theme.color("muted_text")
-        Icon.draw(self, self.icon, 10, (height - Icon.SIZE) / 2.0, icon_color)
-        text_color = theme.color("ink") if self.active else theme.color("ink2")
+                                fill=nav_color("on_bar", self.palette), outline="")
+
+        if self.active:
+            icon_color = nav_color("on_ink", self.palette)
+            text_color = nav_color("on_ink", self.palette)
+        elif self.disabled:
+            icon_color = text_color = nav_color("disabled_ink", self.palette)
+        else:
+            icon_color = nav_color("item_icon", self.palette)
+            text_color = nav_color("item_ink", self.palette)
+
+        # 图标：15px 线性描边（八件套 ⑥，不用系统 Unicode 字形），左内边距 9px
+        Icon.draw(self, self.icon, 9, (height - Icon.SIZE) / 2.0, icon_color)
         if not self.compact:
-            self.create_text(34, height / 2.0, text=self.text, anchor="w",
-                             fill=text_color, font=fonts.sans(typography.px("small")))
+            self.create_text(9 + Icon.SIZE + 8, height / 2.0, text=self.text, anchor="w",
+                             fill=text_color,
+                             font=fonts.sans(nav_type("item"), bold=self.active))
+        # 右侧 ›：只在悬停/选中出现（八件套 ③）。**画两条线，不用字形**——
+        # 票面 §8-7 要求「无系统 Unicode 图标」，箭头也走 Canvas 路径。
+        chevron_room = 0
+        if (self._hot or self.active) and not self.compact and not self.disabled:
+            cx = width - 13
+            cy = height / 2.0
+            color = nav_color("on_ink" if self.active else "chevron", self.palette)
+            self.create_line(cx - 2, cy - 3.5, cx + 1, cy, cx - 2, cy + 3.5,
+                             fill=color, width=1.5, capstyle="round", joinstyle="round")
+            chevron_room = 16
         if self.count and not self.compact:
             count_font = fonts.mono(typography.px("micro"))
             label = str(self.count)
             badge_w = fonts.measure(label, count_font) + 10
-            x0 = width - badge_w - 6
-            self.create_polygon(ui_geom.round_rect_points(x0, height / 2.0 - 7, x0 + badge_w,
-                                                          height / 2.0 + 7, 4),
-                                smooth=True, splinesteps=6, fill=theme.color("surface"),
-                                outline=theme.color("line2"), width=1)
-            self.create_text(x0 + badge_w / 2.0, height / 2.0, text=label, anchor="center",
-                             fill=theme.color("muted_text"), font=count_font)
+            bx0 = width - badge_w - 8 - chevron_room
+            self.create_polygon(ui_geom.round_rect_points(bx0, height / 2.0 - 8,
+                                                          bx0 + badge_w, height / 2.0 + 8, 8),
+                                smooth=True, splinesteps=6,
+                                fill=nav_color("badge_on" if self.active else "badge_bg",
+                                               self.palette),
+                                outline="", width=1)
+            self.create_text(bx0 + badge_w / 2.0, height / 2.0, text=label, anchor="center",
+                             fill=nav_color("on_ink" if self.active else "badge_ink",
+                                            self.palette),
+                             font=count_font)
         if self.focus_get() is self:
-            ring = EDGE_INSET + 1.5
+            # 焦点可见（八件套 ⑤）：2px 外环，与选中/悬停叠加也看得见
+            ring = 1.0
             self.create_polygon(ui_geom.round_rect_points(ring, ring, width - ring,
-                                                          height - ring, 6),
-                                smooth=True, splinesteps=8, fill="",
-                                outline=theme.color("focus"), width=1)
+                                                          height - ring, r + 1),
+                                smooth=True, splinesteps=12, fill="",
+                                outline=nav_color("focus", self.palette), width=2)
 
+
+class NavGroup(tk.Frame):
+    """分类框（CR-20261208 §4.1）：圆角 14 的浅紫面 + 1px 描边，**标题与条目都装在框内**。
+
+    Tk 没有 ``border-radius``，也不许引 9-slice PNG（票面 §7 的退路就是 Canvas 画圆角）。
+    这里用「背后一张 Canvas」实现：``place`` 铺满整个 Frame、按尺寸画圆角矩形，
+    之后 ``pack`` 进来的子控件（组标题、13 个条目）自然叠在它上面——布局、折叠、
+    Tab 顺序、``winfo_ismapped()`` 全部沿用普通 Frame 的语义，没有一处需要特殊照顾。
+    """
+
+    RADIUS = NAV_RADIUS_GROUP
+
+    def __init__(self, master: Any, *, ground: str | None = None,
+                 palette: str | None = None, **kwargs: Any) -> None:
+        self.palette = palette
+        self.ground = ground or nav_color("side", palette)
+        super().__init__(master, background=self.ground, bd=0, highlightthickness=0, **kwargs)
+        self.box = tk.Canvas(self, background=self.ground, bd=0, highlightthickness=0,
+                             takefocus=0)
+        self.box.place(x=0, y=0, relwidth=1, relheight=1)
+        self.box.bind("<Configure>", self._redraw)
+
+    def _redraw(self, _event: Any = None) -> None:
+        canvas = self.box
+        try:
+            width = int(canvas.winfo_width())
+            height = int(canvas.winfo_height())
+        except Exception:                          # pragma: no cover - 控件已销毁
+            return
+        canvas.delete("groupbox")
+        if width <= 4 or height <= 4:
+            return
+        canvas.create_polygon(
+            ui_geom.round_rect_points(0.5, 0.5, width - 0.5, height - 0.5, self.RADIUS),
+            smooth=True, splinesteps=14, fill=nav_color("group", self.palette),
+            outline=nav_color("group_line", self.palette), width=1, tags="groupbox")
 
 # ─────────────────────────────────────────────────────────────── ttk 皮肤
 #: 原生 ttk 样式名 → :class:`Fonts` 角色。**两套都设**：``Kit.*`` 给本模块用，

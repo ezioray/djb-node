@@ -115,10 +115,23 @@ def nav_order(decision: ia.IaDecision) -> tuple[str, ...]:
 
 
 def nav_kicker(decision: ia.IaDecision, key: str) -> str:
-    """页头眉标「组名 / 页名」：组名取**当前生效表**里的所属组（回滚时自然是旧组名）。"""
+    """页头眉标「组名 / 页名」：组名取**当前生效表**里的所属组（回滚时自然是旧组名）。
+
+    置顶独立项（CR-20261208 §3 的「总览」）不属于任何分组 ⇒ 眉标只有页名，没有「组名 /」前缀。
+    """
     spec = ia.page(key)
+    if str(key) in ia.pinned_keys(decision.sections):
+        return spec.kicker
     section = next((part for part in decision.sections if key in part.keys), None)
     return (section.micro + " / " + spec.kicker) if section is not None else spec.kicker
+
+
+def _nav_items(decision: ia.IaDecision, keys: "tuple[str, ...]") -> tuple[tuple[str, str, str, str], ...]:
+    """(key, 标题, 图标, 徽标) 列表：侧栏唯一的数据形状（NavItem 的入参就来自这里）。"""
+    return tuple((key, ia.page(key).title, NAV_ICONS.get(key, "dot"),
+                  # 徽标只在 A2 显示：legacy 回滚必须与 0.3.4 **逐项相等**（旧版没有 BETA）
+                  "BETA" if (ia.page(key).beta and decision.mode != "legacy") else "")
+                 for key in keys)
 
 
 def nav_plan(decision: ia.IaDecision, collapsed: "set[str] | frozenset[str]" = frozenset(),
@@ -126,15 +139,19 @@ def nav_plan(decision: ia.IaDecision, collapsed: "set[str] | frozenset[str]" = f
     """侧栏渲染计划：(分组, ((key, 标题, 图标, 徽标), ...), 是否折叠)——纯数据，可无窗口断言。
 
     ``collapsed`` 是**已折叠**的组 key 集合；默认空集 = 全部展开（D17 的默认态）。
+
+    CR-20261208 §3：置顶独立项（``总览``）作为**第一块**出现，用 ``pinned=True`` 的
+    ``SectionSpec`` 承载（key 为空串、没有组名）；它恒为「未折叠」——置顶项不许被折叠藏起来。
+    返回结构仍是三元组，既有调用方/测试无需改形状。
     """
     plan = []
     folded = set(collapsed or ())
+    pinned = ia.pinned_keys(decision.sections)
+    if pinned:
+        plan.append((ia.SectionSpec("", "", "", pinned, pinned=True),
+                     _nav_items(decision, pinned), False))
     for section in decision.sections:
-        # 徽标只在方案 A 显示：legacy 回滚必须与 0.3.4 **逐项相等**（旧版没有 BETA）
-        items = tuple((key, ia.page(key).title, NAV_ICONS.get(key, "dot"),
-                       "BETA" if (ia.page(key).beta and decision.mode != "legacy") else "")
-                      for key in section.keys)
-        plan.append((section, items, section.key in folded))
+        plan.append((section, _nav_items(decision, section.keys), section.key in folded))
     return tuple(plan)
 
 
@@ -596,8 +613,8 @@ class DesktopApp:
     #: 状态条 30（B6 复核）：27 时 11/10px 中文字体行高 22 + 上下留白 8 > 27，
     #: 13 个视图全都报 ``text-clip-h``（标签 19 vs 需要 22）；30 给足行高。
     STATUS_H = 30
-    #: 侧栏宽度（设计 208）
-    SIDEBAR_W = 208
+    #: 侧栏宽度（CR-20261208 §4.1 设计 252）
+    SIDEBAR_W = 252
     #: 两列断点：< 这个宽度右栏落到主栏下面（R5/G-11 只做两档，不做图标塔）
     #: 数值与 :mod:`ui_geom` 同源，单测里会比对（几何计算在那边，这里只是给 Tk 层引用）
     TWO_COL_WIDTH = 1180
@@ -628,10 +645,10 @@ class DesktopApp:
         self._root.rowconfigure(1, weight=1)
         self._root.columnconfigure(1, weight=1)
         self._build_header()
-        side = tk.Frame(self._root, background=dual.color("surface3"),
+        side = tk.Frame(self._root, background=kit.nav_color("side"),
                         width=self._px(self.SIDEBAR_W), bd=0, highlightthickness=0)
         side.grid(row=1, column=0, sticky="nsew")
-        side.grid_propagate(False)                     # 固定 208：内容再长也不许撑宽
+        side.grid_propagate(False)                     # 固定 252：内容再长也不许撑宽
         side.pack_propagate(False)                     # 子控件是 pack 的：这条才是真正生效的那条
         self._side = side
         self._build_sidebar()
@@ -729,7 +746,8 @@ class DesktopApp:
                 outline=dual.chart("mint_bright"))
             logo.create_text(self._px(12), self._px(12), text="TB", fill=dual.color("ink"),
                              font=fonts.sans(kit.px("micro"), bold=True))
-        tk.Label(brand, text="TokenBank", font=fonts.sans(kit.px("h2"), bold=True),
+        # CR-20261208 §4.3 品牌档：13/700（原 h2 17/700）。
+        tk.Label(brand, text="TokenBank", font=fonts.sans(kit.nav_type("brand"), bold=True),
                  foreground=dual.color("ink"), background=dual.color("surface")).pack(
                      side="left", padx=(8, 0))
         self._brand_sub = tk.Label(brand, text="· 节点工作台",
@@ -781,11 +799,15 @@ class DesktopApp:
             self._sync_label.pack(side="right", padx=(12, 6))
 
     def _build_sidebar(self) -> None:
-        """208px 侧栏：节点身份块 + 图标导航（13 项，一个都不少）+ 底部版本。"""
+        """252px 侧栏：节点身份块 + 图标导航（13 项，一个都不少）+ 底部版本。
+
+        CR-20261208 §4.1：侧栏底 ``#EFE9F8``、右侧 1px ``#E4DCF2`` 分割线；
+        分组 = 分类框（圆角 14），条目 = 白底圆角 10 的盒子（见 :class:`ui_kit.NavItem`）。
+        """
         kit, tk = self._kit, self._tk
         fonts = self._fonts
         side = self._side
-        ground = dual.color("surface3")
+        ground = kit.nav_color("side")
         ident = tk.Frame(side, background=ground)
         ident.pack(fill="x", padx=16, pady=(14, 10))
         self._ident = ident
@@ -870,6 +892,10 @@ class DesktopApp:
             self._demo_chip = kit.Chip(foot, "演示数据", tone="amber", ground=ground,
                                        px=kit.px("micro"), height=17)
             self._demo_chip.pack(side="right")
+        # 侧栏与主区之间 1px 分割线（CR-20261208 §4.1：右边 #E4DCF2）。
+        # 用 place 贴在右沿，不参与 pack/grid 布局（改侧栏宽度不用再算别处）。
+        tk.Frame(side, background=kit.nav_color("side_line"), width=1, bd=0,
+                 highlightthickness=0).place(relx=1.0, x=-1, y=0, relheight=1.0)
 
     def _font_for(self, text: str, px: int, *, bold: bool = False) -> Any:
         """按文本取字体：纯 ASCII 走 mono、含中文走 sans（分组头 / 页头微标共用）。
@@ -887,60 +913,91 @@ class DesktopApp:
             return self._fonts.mono(px, bold=bold)
         return self._fonts.sans(px, bold=bold)
 
+    def _render_nav_pinned(self, items: tuple[tuple[str, str, str, str], ...]) -> None:
+        """置顶独立项（CR-20261208 §3：``总览``）：不套分类框、没有组头、不可折叠。
+
+        与「组」的区别只有三处：没有分组标题、不进 ``_collapsed_sections``、不参与折叠；
+        它仍是一个正常可点的 :class:`ui_kit.NavItem`（Tab 可达、点击切页），
+        与下面 13 项共用同一个 ``_nav_buttons`` 表（快捷键/下拉/测试都读那一张）。
+        """
+        kit, tk = self._kit, self._tk
+        ground = kit.nav_color("side")
+        block = tk.Frame(self._nav_inner, background=ground)
+        # 底部 8px 与第一组之间留气口（原型 ui/v5 的 .home{margin-bottom:8px}）
+        block.pack(fill="x", padx=6, pady=(0, 8))
+        for key, label, icon, badge in items:
+            item = kit.NavItem(block, text=label, icon=icon, count=badge, ground=ground,
+                               command=lambda name=key: self.show_view(name))
+            self._a11y_name(item, label + ("（当前页）" if key == self._controller.view else ""))
+            item.pack(fill="x", pady=1)
+            self._nav_buttons[key] = item
+
+    def _pack_nav_body(self, body: Any) -> None:
+        """组内容帧的 pack 参数（建 + 折叠后展开都用这一份，避免两处对不上）。"""
+        body.pack(fill="x", padx=self._px(6), pady=(0, self._px(7)))
+
     def _render_nav_section(self, section: Any,
                             items: tuple[tuple[str, str, str, str], ...] = (),
                             *, first: bool = False, collapsed: bool = False) -> None:
-        """一个分组：micro 档分组头（拉丁微标 + 中文组名）+ 该组导航项。
+        """一个分组：**分类框**（圆角 14，CR-20261208 §4.1）+ 框内组标题 + 该组导航项。
 
         分组/顺序/标题/徽标全部来自 :func:`nav_plan`（IA 单一数据源）；本方法只负责画。
         ``BETA`` 徽标走 :class:`ui_kit.NavItem` 自带的右侧计数位（等宽 micro 档），
         与「暂不可用」的置灰是两件事：BETA 可点，只是标明能力滞后。
+
+        组标题 = 中文组名（``section.title``，11px/700；票面的 10.5px 低于 CJK 下限）
+        + 拉丁副标（``section.latin``，8px/700），后者只做装饰、不参与 ``has_english``。
         """
         kit, tk = self._kit, self._tk
-        ground = dual.color("surface3")
-        head = tk.Frame(self._nav_inner, background=ground)
-        head.pack(fill="x", padx=6, pady=(0 if first else 10, 2))
+        if getattr(section, "pinned", False):
+            self._render_nav_pinned(items)
+            return
+        ground = kit.nav_color("side")
+        group_ground = kit.nav_color("group")
+        outer = tk.Frame(self._nav_inner, background=ground)
+        outer.pack(fill="x", pady=(0 if first else 8, 0))
+        box = kit.NavGroup(outer, ground=ground)
+        box.pack(fill="x")
+        head = tk.Frame(box, background=group_ground)
+        head.pack(fill="x", padx=self._px(6), pady=(self._px(5), self._px(2)))
         # D17：组标题可折叠（默认全展开，状态存客户端偏好）。整行可点，不只箭头——
         # 鼠标目标 14px 字太小，客户会点不中。
         chevron = tk.Label(head, text="▸" if collapsed else "▾",
-                           font=self._fonts.sans(kit.px("micro")),
-                           foreground=dual.color("muted_text"), background=ground, anchor="w",
-                           takefocus=1)
-        chevron.pack(side="left", padx=(0, 4))
+                           font=self._fonts.sans(kit.nav_type("group")),
+                           foreground=kit.nav_color("group_ink"), background=group_ground,
+                           anchor="w", takefocus=1)
+        chevron.pack(side="left", padx=(0, 5))
         self._nav_section_chevrons[section.key] = chevron
         # CL-P1-01（0.6.3）：标题**文字**也是点击区。此前只绑了 head/chevron，Tk 的
         # Label 不冒泡到父 Frame，客户点「共享」「收益」这些字完全没反应。整行可点的
         # 承诺（14px 字太小）必须把文字本身接上，并补键盘 <Return>/<space>。
         self._bind_nav_toggle(head, section.key)
         self._bind_nav_toggle(chevron, section.key)
-        micro_label = tk.Label(head, text=section.micro,
-                               font=self._font_for(section.micro, kit.px("micro")),
-                               foreground=dual.color("muted_text"), background=ground,
+        title_label = tk.Label(head, text=section.title,
+                               font=self._fonts.sans(kit.nav_type("group", cjk=True), bold=True),
+                               foreground=kit.nav_color("group_ink"), background=group_ground,
                                anchor="w", takefocus=1)
-        micro_label.pack(side="left")
-        self._bind_nav_toggle(micro_label, section.key)
-        # R2.1 ⑤ 的副作用修正：微标中文化之后，有的分组 title 与 micro 是同一个词
-        # （共享/运行/收益/接入/系统），旧布局会把同一句话并排画两遍（「共享 共享」）。
-        # 相同就只画一次；不同（例如未来 title 更具体）仍然两段都画。
-        if str(section.title).strip() and str(section.title).strip() != str(section.micro).strip():
-            title_label = tk.Label(head, text=section.title,
-                                   font=self._fonts.sans(kit.px("micro")),
-                                   foreground=dual.color("muted_text"), background=ground,
-                                   anchor="w", takefocus=1)
-            title_label.pack(side="left", padx=(6, 0))
-            self._bind_nav_toggle(title_label, section.key)
+        title_label.pack(side="left")
+        self._bind_nav_toggle(title_label, section.key)
+        if str(getattr(section, "latin", "") or "").strip():
+            latin = tk.Label(head, text=section.latin,
+                             font=self._fonts.mono(kit.nav_type("group_latin"), bold=True),
+                             foreground=kit.nav_color("group_latin"), background=group_ground,
+                             anchor="w", takefocus=1)
+            latin.pack(side="left", padx=(6, 0))
+            self._bind_nav_toggle(latin, section.key)
         self._nav_section_headers[section.key] = head
-        body = tk.Frame(self._nav_inner, background=ground)
+        body = tk.Frame(box, background=group_ground)
         self._nav_section_bodies[section.key] = body
         for key, label, icon, badge in items:
             item = kit.NavItem(body, text=label, icon=icon, count=badge,
-                               ground=ground,
+                               ground=group_ground,
                                command=lambda name=key: self.show_view(name))
             self._a11y_name(item, label + ("（当前页）" if key == self._controller.view else ""))
             item.pack(fill="x", pady=1)
             self._nav_buttons[key] = item
         if not collapsed:
-            body.pack(fill="x")
+            self._pack_nav_body(body)
 
     # ── D17：分组折叠（状态持久化在客户端偏好里，默认全展开）
     def _bind_nav_toggle(self, widget: Any, key: str) -> Any:
@@ -971,13 +1028,14 @@ class DesktopApp:
         else:
             self._collapsed_sections.discard(name)
         body = self._nav_section_bodies.get(name)
-        head = self._nav_section_headers.get(name)
         if body is not None:
             try:
                 if collapsed:
                     body.pack_forget()
-                elif head is not None and not body.winfo_ismapped():
-                    body.pack(fill="x", after=head)
+                elif not body.winfo_ismapped():
+                    # 展开必须回到**建的时候那份** pack 参数（分类框内边距 6/7），
+                    # 否则点一次折叠再展开，组里的条目就贴到框线上了。
+                    self._pack_nav_body(body)
             except Exception:                          # pragma: no cover - 控件已销毁
                 pass
         chevron = self._nav_section_chevrons.get(name)
@@ -1333,7 +1391,8 @@ class DesktopApp:
                                      background=dual.color("bg"), anchor="w")
         self._page_kicker.pack(anchor="w")
         self._view_title = tk.Label(left, text=VIEW_TITLES[self._controller.view],
-                                    font=fonts.sans(kit.px("h1"), bold=True),
+                                    # CR-20261208 §4.3 页面标题档：17/700（原 h1 21/700）
+                                    font=fonts.sans(kit.nav_type("title"), bold=True),
                                     foreground=dual.color("ink"), background=dual.color("bg"),
                                     anchor="w")
         self._view_title.pack(anchor="w")

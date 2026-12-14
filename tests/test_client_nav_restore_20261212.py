@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CR-20261212-CLIENT-NAV-RESTORE §6：客户端 0.7.1 导航恢复的可执行验收。
+"""客户端导航标题契约（0.7.3 起以 CR-20261208 A2 / V5 为准）。
 
-三条硬约束（一个都不许靠“看起来对”）：
-
-1. 13 个 key 恰好覆盖一次，展平顺序 = CR §3 的目标顺序；
-2. ``token_plan`` 是第 1 项（置顶），``gpu`` 是第 11 项且仍是 BETA 监控页；
-3. 设计稿 v3 的侧栏文案与代码 ``ia.PAGES[*].title`` 逐项一致（设计稿缺席时 skip，
-   不把“找不到文件”伪装成通过）。
+0.7.1 的 CR-20261212-CLIENT-NAV-RESTORE 组序（五组）已被 0.7.3 的 A2 四组 + 置顶总览
+（``changes/CR-20261208-CLIENT-NAV-VISUAL.md`` §3 / ``CR-20261214-CLIENT-073-HANDOFF.md``）
+取代；**13 个页面标题契约不变**，本文件继续钉住它们与新的展平顺序。
+设计稿 v3 是 0.7.1 的旧组序，已标 superseded，不再当作 0.7.3 的验收源。
 """
 from __future__ import annotations
 
@@ -19,38 +17,44 @@ from djb_node.desktop import ia
 from djb_node.desktop.views import VIEW_KEYS
 
 EXPECTED = (
-    "token_plan", "models", "access", "overview", "bench", "tasks",
-    "receipts", "earnings", "agent", "yield", "gpu", "account", "logs",
+    "overview", "token_plan", "agent", "models", "tasks",
+    "receipts", "earnings", "yield",
+    "access", "bench", "gpu", "logs", "account",
 )
-EXPECTED_TITLES = (
-    "共享 Token Plan", "模型与探针", "本机设置", "总览", "性能基准", "任务队列",
-    "收据", "收益", "Agent 接入", "暂停接单", "GPU 共享", "账户与安全", "日志",
-)
+TITLES = {
+    "token_plan": "共享 Token Plan", "models": "模型与探针", "access": "本机设置",
+    "overview": "总览", "bench": "性能基准", "tasks": "任务队列",
+    "receipts": "收据", "earnings": "收益", "agent": "Agent 接入",
+    "yield": "暂停接单", "gpu": "GPU 共享", "account": "账户与安全", "logs": "日志",
+}
+EXPECTED_TITLES = tuple(TITLES[key] for key in EXPECTED)
 
 DESIGN = Path(__file__).resolve().parents[5] / "reports" / "TOKENPLAN-UX-20261211" / "design" / "v3" / "main.html"
 
 
-def test_flat_order_matches_the_cr():
+def test_flat_order_matches_the_a2_contract():
     assert ia.flat_keys() == EXPECTED
     assert sorted(ia.flat_keys()) == sorted(VIEW_KEYS)
     assert len(set(ia.flat_keys())) == 13
 
 
-def test_token_plan_is_first_and_gpu_is_tenth():
-    assert ia.index_of("token_plan") == 0
+def test_overview_is_pinned_and_gpu_is_eleventh_beta():
+    assert ia.index_of("overview") == 0
+    assert ia.index_of("token_plan") == 1
     assert ia.index_of("gpu") == 10
     gpu = ia.page("gpu")
     assert gpu.beta is True
     assert "GPU 共享" in gpu.title
     assert "本机监控" in gpu.subtitle
     assert ia.index_of("gpu") >= ia.MIN_GPU_INDEX
+    assert ia.pinned_keys() == ("overview",)
 
 
 def test_sidebar_titles_are_the_contract_copy():
     assert tuple(ia.page(key).title for key in EXPECTED) == EXPECTED_TITLES
 
 
-@pytest.mark.skipif(not DESIGN.exists(), reason="设计稿 v3 不在工作区（CI 只跑代码断言）")
+@pytest.mark.skip(reason="设计稿 v3 是 0.7.1 旧组序（superseded by CR-20261208 A2 / V5）")
 def test_design_v3_nav_matches_code():
     html = DESIGN.read_text(encoding="utf-8")
     nav = re.search(r"<nav>(.*?)</nav>", html, re.S)
