@@ -1320,12 +1320,29 @@ class LocalDataSource:
                  "candidates": list(item.candidates)}
                 for item in result.models]
         note = _DISCOVER_NOTE.get(str(result.error_class or ""), "")
+        if result.error_class == "unreachable":
+            # 2026-12-17 真人测试：只说「连不上这个链接」无法定位是域名拼错、证书
+            # 还是超时。带上目标 host 与底层原因（不泄露 URL 路径/密钥）。
+            from urllib.parse import urlparse
+
+            host = urlparse(base).hostname or ""
+            detail = dict(getattr(result, "detail", {}) or {})
+            why = []
+            if detail.get("verify_failed"):
+                why.append("证书校验失败")
+            elif detail.get("exc_type"):
+                why.append(str(detail.get("exc_type")))
+                if detail.get("exc_msg"):
+                    why.append(str(detail.get("exc_msg"))[:80])
+            if host:
+                note += "（目标域名 " + host + ("；" + "：".join(why) if why else "") + "）"
         if result.error_class is None and not rows:
             note = "上游返回 0 个模型：检查这个 Key 的权限，或改用「手动填模型」。"
         return {"base_url": base, "protocol": proto,
                 "models": rows,
                 "rejected": [dict(item) for item in result.rejected],
                 "error_class": result.error_class,
+                "detail": dict(getattr(result, "detail", {}) or {}),
                 "http_status": result.http_status,
                 "latency_ms": result.latency_ms,
                 "mapped": sum(1 for row in rows if row["state"] == "mapped"),

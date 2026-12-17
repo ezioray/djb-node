@@ -3043,19 +3043,32 @@ def _account_bound(profile: Mapping[str, Any], security: Mapping[str, Any],
 
 def _account(snapshot: Snapshot) -> View:
     account = _section(snapshot, "account")
-    profile = account.get("profile") if isinstance(account.get("profile"), Mapping) else {}
+    raw_profile = account.get("profile")
+    profile_available = isinstance(raw_profile, Mapping)
+    profile = raw_profile if profile_available else {}
     security = account.get("security") if isinstance(account.get("security"), Mapping) else {}
     access = _section(snapshot, "access")
     binding = access.get("binding") if isinstance(access.get("binding"), Mapping) else {}
     unavailable = _missing(snapshot, ("account",))
+    profile_note = str(account.get("note") or "").strip()
     # 节点侧接口给的是**节点身份**（node_id/state/region/platform/bound），
     # 旧/演示形状给的是账户（email/role/2FA）；两种都如实展示，缺的字段给「—」。
-    node_id = profile.get("node_id")
+    # 2026-12-17 真人测试：云端 profile 401/网络失败时 profile={}，旧实现只看云端
+    # node_id → 整页读不到「本机与身份」，反而滑到「双因素验证」卡。本机 security
+    # 里已经有节点 ID，优先云端、缺失时回退本机（绑定状态仍由 binding_state 判定）。
+    security_node_id = str(security.get("node_id") or "").strip()
+    node_id = str(profile.get("node_id") or "").strip() or None
+    if not node_id and not profile_available:
+        # 只在云端资料确实没读到时回退本机；profile 正常返回账户形状（只有邮箱、
+        # 没有 node_id）时保持旧口径，第一栏仍叫「邮箱」。
+        node_id = security_node_id or None
     email = profile.get("email")
     # R2.1 ②：身份栏日常只显示「设备名 / 后 8 位」，完整 ID 折叠进「高级（排障用）」。
     identity = node_label(node_id, profile.get("display_name")) if node_id else str(email or "—")
     full_node_id = str(node_id or "")
-    identity_meta = str(profile.get("state") or profile.get("role") or "—")
+    identity_meta = str(profile.get("state") or profile.get("role")
+                        or ("本机凭据（云端资料读取失败）" if node_id and not profile_available
+                            else "—"))
     bound, bound_node_id = binding_state(snapshot)
     # 绑定入口**不能**被「本域暂不可用」挡掉：未登录时账户域本来就取不到云端数据，
     # 而那正是最需要「绑定网页端」的时刻（2026-11-11 正式环境实测：账户页只剩一行
@@ -3082,6 +3095,8 @@ def _account(snapshot: Snapshot) -> View:
             item + "（按下方步骤绑定后即可读取账户资料；不是配置损坏）" if index == 0 else item
             for index, item in enumerate(unavailable))
     twofa = profile.get("twofa_enabled", profile.get("mfa_enabled"))
+    if not profile_available:
+        twofa = None
     if bound is not None:
         # RC15-039 #33：「未绑定」只说**网页端账号**没绑到这个节点，不等于节点没注册。
         # F49（2026-11-24 真机）：这张卡只说「未绑定」，不给动作，客户不知道去哪点。
@@ -3095,13 +3110,22 @@ def _account(snapshot: Snapshot) -> View:
     elif node_id:
         # 2026-12-14（RM-078）：有节点 ID 但服务端没给绑定态 → 不能显示「已绑定」。
         # 这不是「未绑定」：可能是云端查询失败，也可能是网页端还没绑；如实说「未确认」。
-        second = Card("节点绑定", "未确认",
-                      "服务端没有返回绑定状态：点下方「" + GROUP_BIND + "」里的"
-                      "「绑定网页端」核对；未确认前不要当作绑定成功",
-                      "amber")
+        second = Card(
+            "节点绑定", "未确认",
+            ("云端资料读取失败：本机节点身份已读到，但不能当作绑定成功；"
+             "先在下方「" + GROUP_BIND + "」核对/重新绑定"
+             if not profile_available else
+             "服务端没有返回绑定状态：点下方「" + GROUP_BIND + "」里的"
+             "「绑定网页端」核对；未确认前不要当作绑定成功"),
+            "amber")
     else:
-        second = Card("双因素验证", _flag(twofa, "已开启", "未开启", "暂不可用"),
-                      "登录保护的第二步", "mint" if twofa is True else "amber")
+        second = Card(
+            "本机与身份", "未读取到",
+            ("云端资料读取失败，本机也没有节点凭据：先检查网络/登录，再在下方「"
+             + GROUP_BIND + "」重新绑定" if not profile_available else
+             "还没有节点身份：先在下方「" + GROUP_BIND + "」绑定这台电脑"
+             + ("；双因素验证是可选设置，不影响绑定与共享" if twofa is not True else "")),
+            "amber")
     if node_id:
         fields: list[Field] = [Field("节点标识", identity, key="node_label",
                                      hint="日常只看后 8 位（客服核对用「复制节点 ID」）",
@@ -3115,7 +3139,9 @@ def _account(snapshot: Snapshot) -> View:
                         group=GROUP_IDENTITY)]
     if node_id:
         fields.extend([
-            Field("节点状态", str(profile.get("state") or "—"), key="state",
+            Field("节点状态", str(profile.get("state") or
+                                  ("云端资料读取失败" if not profile_available else "—")),
+                  key="state",
                   group=GROUP_IDENTITY),
             Field("地域", str(profile.get("region") or "—"), key="region",
                   group=GROUP_IDENTITY),
@@ -3124,6 +3150,12 @@ def _account(snapshot: Snapshot) -> View:
             Field("最后在线", _local_time(profile.get("last_seen_at")), key="last_seen_at",
                   group=GROUP_IDENTITY),
         ])
+    if node_id and not profile_available:
+        fields.append(Field("云端资料",
+                            profile_note or "云端资料暂不可用",
+                            key="profile_note", tone="amber", group=GROUP_IDENTITY,
+                            hint="本机节点身份仍在（上面显示的是本机凭据）；"
+                                 "检查网络/登录状态后点刷新，或重新绑定"))
     if node_id and email:
         fields.append(Field("邮箱", str(email), key="email", hint="登录后在服务端修改",
                             group=GROUP_IDENTITY))
@@ -3131,7 +3163,9 @@ def _account(snapshot: Snapshot) -> View:
         fields.append(Field("角色", str(profile.get("role") or "—"), key="role",
                             group=GROUP_IDENTITY))
     if twofa is not None:
-        fields.append(Field("2FA 状态", _flag(twofa, "已开启", "未开启"), key="twofa",
+        fields.append(Field("2FA 状态（可选）", _flag(twofa, "已开启", "未开启"), key="twofa",
+                            hint=("两步验证是可选设置，不影响绑定与共享；需要时在网页端自行管理"
+                                  if twofa is not True else "已开启，可在网页端管理"),
                             group=GROUP_IDENTITY))
     if can_bind:
         fields.append(Field("网页端", facts.WEB_CONSOLE_URL, key="web_console",
@@ -3173,14 +3207,16 @@ def _account(snapshot: Snapshot) -> View:
         # R2.1 ②：短码按契约显示成 XXXX-XXXX（原来是 8 位连写，客户照着念会错位），
         # 并在旁边给「复制绑定短码」——短码只用于绑定，绑定完成后不再显示（owner D1）。
         short_code = format_short_code(device.get("user_code"))
+        link = str(device.get("confirm_url") or device.get("verify_url") or "")
         detail = "｜".join(item for item in (
             short_code,
+            "在已打开的网页点「确认绑定」" if device_state == "pending" and link else "",
             "等待第 " + str(device.get("attempts") or 0) + " 次确认" if device_state == "pending" else "",
             str(device.get("reason") or "")) if item)
         fields.append(Field("绑定短码", detail or "未申请", key="device_state",
                             group=GROUP_BIND,
-                            hint=(("打开 " + str(device.get("verify_url") or "确认链接")
-                                   + " 并在网页里点「确认」；本机每 5/15/30 秒自动问一次，"
+                            hint=(("打开 " + (link or "确认链接")
+                                   + " 并在网页里点「确认绑定」；本机每 5/15/30 秒自动问一次，"
                                    "10 分钟停（短码只用于绑定，一次性）")
                                   if device_state == "pending" else
                                   "状态：" + state_text + "（"
@@ -3203,8 +3239,8 @@ def _account(snapshot: Snapshot) -> View:
             if short_code:
                 actions.append(copy_action("account.copy_short_code", "绑定短码",
                                            group=GROUP_BIND))
-            if device.get("verify_url"):
-                actions.append(copy_action("account.copy_verify_url", "确认链接",
+            if device.get("confirm_url") or device.get("verify_url"):
+                actions.append(copy_action("account.copy_verify_url", "一键确认链接",
                                            group=GROUP_BIND))
     if recovery_state == "failed":
         # 失败态的两条下一步（spec §2）：点此重试 / 到网页端解绑后重新绑定。
@@ -3218,13 +3254,12 @@ def _account(snapshot: Snapshot) -> View:
                               enabled=not recovery_blocked,
                               reason=recovery_text if recovery_blocked else "",
                               group=GROUP_BIND))
-    # F48（2026-11-24 真机）：旧实现有一颗禁用的「启用双因素验证」+ 一颗可点的
-    # 「去控制台开启 2FA」，同一件事两种说法并排，客户不知道该点哪个（禁用的那颗还点不动）。
-    # 现在只留一颗：标签随状态变，理由写在动作的 reason 里。
-    actions.append(Action("account.open_2fa_page",
-                          "去控制台管理 2FA" if twofa is True else "去控制台开启 2FA",
-                          primary=not can_bind and twofa is not True,
-                          group=GROUP_IDENTITY))
+    # 2026-12-17 真人测试：2FA 是可选安全设置，不应在账户页被当成必做步骤推销。
+    # 只有已经开启时才保留「去控制台管理 2FA」入口；未开启/未知时不再显示「开启 2FA」，
+    # 也不再抢占 primary。
+    if twofa is True:
+        actions.append(Action("account.open_2fa_page", "去控制台管理 2FA",
+                              group=GROUP_IDENTITY))
     # ── G4（RC14 P0）：更新检查入口 + 九状态下的可操作项
     # 放在「账户与安全」而不是总览：低频操作，且本页已有「网页端」等外链字段。
     update = account.get("update") if isinstance(account.get("update"), Mapping) else {}

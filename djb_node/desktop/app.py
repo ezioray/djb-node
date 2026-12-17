@@ -2157,7 +2157,7 @@ class DesktopApp:
 
     def _on_device_state(self, data: Mapping[str, Any]) -> None:
         state = str(data.get("state") or "")
-        url = str(data.get("verify_url") or "")
+        url = str(data.get("confirm_url") or data.get("verify_url") or "")
         code = str(data.get("user_code") or "")
         if state == "pending" and self._open_verify_url_once(url):
             self._toast("已在浏览器打开确认页" + ("（码 " + code + "）" if code else "")
@@ -3522,7 +3522,12 @@ class DesktopApp:
         for title in sections:
             block = tk.Frame(self._body, background=dual.color("bg"))
             block.pack(fill="x", pady=(0, 6))
-            tk.Label(block, text=title, font=self._fonts.sans(self._kit.px("h2"), bold=True),
+            # 2026-12-17 真人测试：Token Plan 每一步的说明（字段卡）和按钮原先都只是
+            # 同一种「标题 + 内容」，看不出下面一排是可点按钮。这里把动作分组改成
+            # 明确的「操作按钮」标题 + 独立描边面板，与上方「操作指引」字段卡区分。
+            shown = {"当前步骤": "操作按钮（点下面按钮执行）",
+                     "更多操作": "更多操作（可选，点开才会执行）"}.get(title, title)
+            tk.Label(block, text=shown, font=self._fonts.sans(self._kit.px("h2"), bold=True),
                      foreground=dual.color("ink"), background=dual.color("bg"),
                      anchor="w").pack(fill="x", pady=(10, 6))
             fields = tuple(item for item in view.fields
@@ -3532,7 +3537,14 @@ class DesktopApp:
             actions = tuple(item for item in view.actions
                             if str(getattr(item, "group", "") or "") == title)
             if actions:
-                self._render_action_bar(block, actions, pady=(0, 10), titles=False)
+                if title in ("当前步骤", "更多操作"):
+                    panel = tk.Frame(block, background=dual.color("surface"),
+                                     highlightbackground=dual.color("border"),
+                                     highlightthickness=1)
+                    panel.pack(fill="x", pady=(0, 10))
+                    self._render_action_bar(panel, actions, pady=(10, 10), titles=False)
+                else:
+                    self._render_action_bar(block, actions, pady=(0, 10), titles=False)
 
     def _cards_per_row(self, count: int = 0) -> int:
         """宽窗 4 张、中宽 2 张、窄窗 1 张（设计是四宫格；不许再把第三张挤出窗口）。
@@ -4379,7 +4391,9 @@ class DesktopApp:
         normal = [field for field in fields if not getattr(field, "advanced", False)]
         advanced = [field for field in fields if getattr(field, "advanced", False)]
         editable = any(field.editable for field in normal)
-        tk.Label(body, text="可编辑字段" if editable else "详情",
+        heading = "操作指引" if view_key == "token_plan" else (
+            "可编辑字段" if editable else "详情")
+        tk.Label(body, text=heading,
                  font=fonts.sans(kit.px("h2"), bold=True), foreground=dual.color("ink"),
                  background=surface, anchor="w").pack(anchor="w", pady=(0, 10))
         per_row = 1 if (self._is_narrow() or len(normal) <= 2) else 2

@@ -1190,11 +1190,12 @@ class DesktopController:
         from .views import format_short_code
 
         flow = self.device_flow
-        url = str(getattr(flow, "verify_url", "") or "")
+        url = str(getattr(flow, "confirm_url", "")
+                  or getattr(flow, "verify_url", "") or "")
         if not url:
             return ActionResult("还没有确认链接：先点「在浏览器确认绑定」", ok=False)
-        return ActionResult("已复制确认链接（在浏览器打开后输入 "
-                            + format_short_code(getattr(flow, "user_code", "")) + "）",
+        return ActionResult("已复制一键确认链接（打开后点「确认绑定」即可，"
+                            "短码 " + format_short_code(getattr(flow, "user_code", "")) + "）",
                             effect="copy", payload=url)
 
     # ── R2.1 ②：绑定短码可复制（短码**只用于绑定**，一次性 + 10 分钟）
@@ -1431,7 +1432,15 @@ class DesktopController:
         error = str((result or {}).get("error_class") or "")
         if error:
             self.discover_message = ""
-            return ActionResult("读取失败：" + str((result or {}).get("note") or error), ok=False)
+            note = str((result or {}).get("note") or error)
+            # 让失败结论留在页面上（第 3 步「联通性」字段），不能只闪一条 toast；
+            # 同时把目标 host 写清楚，方便核对是不是填错了请求地址。
+            self.connectivity = {
+                "state": "fail", "target": _host_of(base_url),
+                "text": "读取失败：" + note,
+                "next": "核对请求地址（通常以 /v1 结尾）、密钥与网络后，点下面按钮重试",
+                "at": _now_iso()}
+            return ActionResult("读取失败：" + note, ok=False, effect="connectivity")
         total = int((result or {}).get("total") or 0)
         models = [str(row.get("model") or "") for row in (result or {}).get("models") or []
                   if str(row.get("model") or "")]

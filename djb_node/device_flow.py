@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 #: 轮询间隔（秒）：5 → 15 → 30，之后恒定 30（lead 口径）
 BACKOFF_S: tuple[int, ...] = (5, 15, 30)
@@ -47,6 +47,9 @@ class DeviceFlow:
     state: str = "idle"
     user_code: str = ""
     verify_url: str = ""
+    #: 带短码的一键确认链接（云端 additive 字段 ``verification_uri_complete``；
+    #: 旧云端没有该字段时由 verify_url + ``?user_code=`` 在本机补出）。
+    confirm_url: str = ""
     device_code: str = ""
     expires_in: int = 0
     interval_s: int = 0
@@ -62,7 +65,8 @@ class DeviceFlow:
 
     def as_dict(self) -> dict[str, Any]:
         return {"state": self.state, "user_code": self.user_code,
-                "verify_url": self.verify_url, "expires_in": self.expires_in,
+                "verify_url": self.verify_url, "confirm_url": self.confirm_url,
+                "expires_in": self.expires_in,
                 "attempts": self.attempts, "elapsed_s": self.elapsed_s,
                 "reason": self.reason, "hint": self.hint, "approved": self.approved,
                 "node_id": self.bound_node_id}
@@ -98,6 +102,14 @@ def parse_start(payload: Mapping[str, Any], *, base_url: object = "") -> DeviceF
     user_code = str((data or {}).get("user_code") or "").strip()
     device_code = str((data or {}).get("device_code") or "").strip()
     verify_url = absolute_verify_url((data or {}).get("verify_url"), base_url)
+    raw_complete = ((data or {}).get("verification_uri_complete")
+                    or (data or {}).get("verification_url_complete"))
+    confirm_url = absolute_verify_url(raw_complete, base_url)
+    if not confirm_url and verify_url and user_code:
+        # additive 兼容：旧云端只回 verify_url；本机补上 user_code，网页 /activate
+        # 读取 query 后可直接一键确认（仍保留手输兜底）。
+        confirm_url = (verify_url + ("&" if "?" in verify_url else "?")
+                       + "user_code=" + quote(user_code, safe=""))
     if not (user_code and device_code):
         return unavailable("云端没有返回设备码（user_code / device_code 缺失）")
     try:
@@ -109,7 +121,8 @@ def parse_start(payload: Mapping[str, Any], *, base_url: object = "") -> DeviceF
     except (TypeError, ValueError):
         interval_s = 0
     flow = DeviceFlow(state="pending", user_code=user_code, device_code=device_code,
-                      verify_url=verify_url, expires_in=expires_in, interval_s=interval_s)
+                      verify_url=verify_url, confirm_url=confirm_url,
+                      expires_in=expires_in, interval_s=interval_s)
     flow.events.append("started")
     return flow
 

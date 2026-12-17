@@ -1903,7 +1903,8 @@ def test_overview_shows_heartbeat_time_in_local_clock():
 
 
 def test_account_page_has_one_2fa_entry_and_no_duplicate_last_check():
-    """F47/F48（2026-11-24 真机）：2FA 只留一颗能点的；「上次检查/上次结果」不许重复两行。"""
+    """F47/F48（2026-11-24 真机）+ 2026-12-17 真人测试：2FA 是可选设置，未开启时
+    不再在账户页推销「去控制台开启 2FA」；「上次检查/上次结果」不许重复两行。"""
     account = {"profile": {"email": "a@b.c"},
                "security": {"node_id": "n_1"},
                "update": {"checked_at": "", "verify_state": "", "package_version": "0.5.28"}}
@@ -1911,7 +1912,7 @@ def test_account_page_has_one_2fa_entry_and_no_duplicate_last_check():
     view = vw.build_view("account", ds.Snapshot(section))
     labels = [a.label for a in view.actions]
     assert not any("启用双因素验证" == label for label in labels), labels
-    assert sum("2FA" in label or "双因素" in label for label in labels) == 1, labels
+    assert not any("开启 2FA" in label or "双因素" in label for label in labels), labels
     text = view.plain_text()
     assert text.count("上次检查") == 1
     assert "上次结果" not in text

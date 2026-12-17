@@ -450,6 +450,8 @@ class DiscoveryResult:
     http_status: int | None = None
     latency_ms: int = 0
     error_class: str | None = None
+    #: 网络失败细节（host / exc_type / verify_failed 等；只排障用，不含 URL/凭据）
+    detail: dict[str, Any] = field(default_factory=dict)
     models: list[DiscoveredModel] = field(default_factory=list)
     rejected: list[dict[str, Any]] = field(default_factory=list)
     registry_used: bool = False
@@ -472,6 +474,7 @@ class DiscoveryResult:
             "http_status": self.http_status,
             "latency_ms": self.latency_ms,
             "error_class": self.error_class,
+            "detail": dict(self.detail),
             "registry_used": self.registry_used,
             "models": [item.to_dict() for item in self.models],
             "rejected": [dict(item) for item in self.rejected],
@@ -612,10 +615,13 @@ def discover_models(profile: RelayProfile, credential: str | None, *,
                                   timeout=profile.total_timeout_s)
     except DjbError as exc:
         result.error_class = str(exc.reason or "unreachable")
+        result.detail = dict(getattr(exc, "details", {}) or {})
         result.latency_ms = 0
         return result
-    except Exception:                                      # pragma: no cover - 兜底
+    except Exception as exc:                               # pragma: no cover - 兜底
         result.error_class = "unreachable"
+        result.detail = {"exc_type": type(exc).__name__,
+                         "exc_msg": str(exc)[:120]}
         return result
     result.latency_ms = int(max(0.0, (time.monotonic() - started) * 1000))
     result.http_status = int(getattr(response, "status", 0) or 0)
