@@ -1446,10 +1446,29 @@ class DesktopController:
                   if str(row.get("model") or "")]
         head = ("读到 " + str(total) + " 个模型（能对上目录 "
                 + str((result or {}).get("mapped") or 0) + " 个）。")
+        target = _host_of(str((result or {}).get("base_url") or base_url))
+        latency = (result or {}).get("latency_ms")
+        took = (" / " + str(int(latency)) + " ms") if isinstance(latency, (int, float)) else ""
         if not models:
             self.discover_message = head + " 上游没有返回任何模型，未创建接入。"
+            # 已经连通但 0 模型：不能保留旧的「连不上」失败态；按 _DISCOVER_NOTE 口径说明。
+            self.connectivity = {
+                "state": "idle", "target": target,
+                "text": "已连通，但上游返回 0 个模型：检查这个 Key 的权限，或改用「手动填模型」。",
+                "next": "检查这个 Key 的权限，或改用「手动填模型」",
+                "at": _now_iso()}
             return ActionResult(self.discover_message, effect="refresh",
                                 payload={"state": "done", "models": [], "forget": []})
+        # 读到了模型 = 联通成功。必须覆盖旧 fail，否则重试成功后确认页仍判定「还没测通」。
+        self.connectivity = {
+            "state": "ok", "target": target,
+            "text": "联通正常：读到 " + str(total) + " 个模型（能对上目录 "
+                    + str((result or {}).get("mapped") or 0) + " 个）" + took,
+            "next": "下一步：确认模型清单已保存，继续设置底价并确认开始共享",
+            "at": _now_iso(), "total": total,
+            "mapped": int((result or {}).get("mapped") or 0)}
+        if isinstance(latency, (int, float)):
+            self.connectivity["latency_ms"] = latency
         saved, forget = self._save_discovered_upstream(
             str((result or {}).get("base_url") or base_url),
             str((result or {}).get("protocol") or protocol), secret, models)
@@ -2349,7 +2368,9 @@ class DesktopController:
         ``security.key_state=revoked``。两者任一命中都先恢复密钥，再谈绑定。
         """
         status = self.snapshot.get("status")
-        reason_code = status.get("reason_code") if isinstance(status, Mapping) else None
+        # 真实 daemon/cli status 载荷用 ``reason``；``reason_code`` 仅旧/测试形状。
+        reason_code = ((status.get("reason_code") or status.get("reason"))
+                       if isinstance(status, Mapping) else None)
         if str(reason_code or "") == "credential_invalid":
             return True
         account = self.snapshot.get("account")

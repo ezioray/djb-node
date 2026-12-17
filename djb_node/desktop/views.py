@@ -3052,7 +3052,10 @@ def _account(snapshot: Snapshot) -> View:
     unavailable = _missing(snapshot, ("account",))
     profile_note = str(account.get("note") or "").strip()
     status_section = _section(snapshot, "status")
-    status_reason = str(status_section.get("reason_code") or "").strip()
+    # 真实 ``djb status --json`` / daemon status 只有 ``reason``（代码值）+ ``reason_label``；
+    # ``reason_code`` 是旧/测试形状。两种都认，避免真实载荷下 credential_invalid 分支永不命中。
+    status_reason = str(status_section.get("reason_code")
+                        or status_section.get("reason") or "").strip()
     if not profile_available and status_reason == "credential_invalid":
         # 2026-12-17 日志证据（djb.log channel.auth_failed → daemon credential_invalid）：
         # 云端 401 不是网络问题，是节点密钥已失效；直接告诉用户怎么恢复，别只说「读取失败」。

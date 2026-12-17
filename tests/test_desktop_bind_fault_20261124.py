@@ -82,7 +82,8 @@ def test_recovery_success_returns_to_bind_input():
 
 def test_known_invalid_key_recovers_before_asking_for_a_code():
     calls: list[list[str]] = []
-    controller = _controller(status={"reason_code": "credential_invalid"},
+    controller = _controller(status={"state": "paused", "reason": "credential_invalid",
+                                     "reason_label": "凭据失效"},
                              cli=lambda argv: calls.append(list(argv)) or {"ok": True},
                              ask_code=lambda: (_ for _ in ()).throw(
                                  AssertionError("密钥失效时不该先要绑定码")))

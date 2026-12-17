@@ -41,12 +41,35 @@ def test_credential_invalid_profile_failure_explains_rebind():
     view = views.build_view("account", views.Snapshot({
         "account": {"profile": None, "security": {"node_id": node_id},
                     "note": "账户资料暂不可用：认证失败（401）"},
-        "status": {"reason_code": "credential_invalid", "state": "paused"},
+        # 真实 djb status --json 形状：只有 reason（代码值）+ reason_label，没有 reason_code。
+        "status": {"state": "paused", "reason": "credential_invalid",
+                   "reason_label": "凭据失效"},
         "access": {"binding": {}},
     }))
     fields = {field.key: field for field in view.fields}
     note = fields["profile_note"].value
     assert "credential_invalid" in note and "重新绑定" in note
+
+
+def test_credential_invalid_real_payload_recovers_once_before_bind():
+    from djb_node.desktop.controller import DesktopController
+    from djb_node.desktop.datasource import FakeDataSource
+
+    calls: list[list[str]] = []
+    source = FakeDataSource({
+        "account": {"profile": {}, "security": {}, "note": ""},
+        "access": {"binding": {"state": "unbound"}},
+        "status": {"state": "paused", "reason": "credential_invalid",
+                   "reason_label": "凭据失效"},
+    }, source="test")
+    controller = DesktopController(
+        source, cli=lambda argv: calls.append(list(argv)) or {"ok": True},
+        ask_code=lambda: (_ for _ in ()).throw(
+            AssertionError("密钥失效时不该先要绑定码")))
+    assert controller._binding_key_invalid() is True
+    result = controller.action("account.bind")
+    assert result.ok is True and "节点密钥已恢复" in result.message
+    assert calls == [["auth", "--recover"]]
 
 
 def test_2fa_off_is_optional_and_never_pushed():
@@ -104,3 +127,114 @@ def test_discover_keeps_network_failure_detail_for_diagnostics():
     assert result.error_class == "unreachable"
     assert result.detail["host"] == "bad.example"
     assert result.detail["exc_type"] == "gaierror"
+
+
+# ── D2（CHG-20261217-05）：读取模型成功必须覆盖旧 fail，确认页要判为已连通
+class _DiscoverSource:
+    def __init__(self, sections: dict, result: dict | None = None):
+        self._sections = dict(sections)
+        self._result = result
+        self.calls = 0
+
+    def snapshot(self, *, sections=None):
+        return views.Snapshot(dict(self._sections), source="test")
+
+    def discover_upstream_models(self, base_url, protocol, secret):
+        self.calls += 1
+        if self._result is None:
+            return {"base_url": base_url, "protocol": protocol, "error_class": "unreachable",
+                    "http_status": None, "latency_ms": 3, "models": [], "rejected": [],
+                    "mapped": 0, "total": 0,
+                    "note": "连不上这个链接（目标域名 api.example.com；gaierror）"}
+        return dict(self._result, base_url=base_url, protocol=protocol)
+
+
+def _discover_sections(*, confirm_open: bool = False) -> dict:
+    from djb_node.desktop.app import demo_snapshot
+
+    sections = dict(demo_snapshot().sections)
+    plan = dict(sections.get("token_plan") or {})
+    plan.update({"ui_v2": True, "step": 5, "step_explicit": True,
+                 "confirm_open": confirm_open, "base_url": "https://api.example.com/v1",
+                 "secret_seen": "已保存"})
+    sections["token_plan"] = plan
+    access = dict(sections.get("access") or {})
+    access["binding"] = {"state": "bound"}
+    access["daemon"] = {}
+    sections["access"] = access
+    sections["account"] = {"profile": {"node_id": "n_demo", "role": "buyer"},
+                           "security": {"node_id": "n_demo"}}
+    return sections
+
+
+def _run_discover(result: dict | None):
+    from djb_node.desktop.controller import DesktopController
+
+    source = _DiscoverSource(_discover_sections(confirm_open=True), result)
+    controller = DesktopController(source)
+    controller.connectivity = {"state": "fail", "target": "api.example.com",
+                               "text": "读取失败：连不上这个链接",
+                               "next": "核对请求地址后重试", "at": "2026-12-17T15:00:00+08:00"}
+    controller.set_draft("base_url", "https://api.example.com/v1")
+    controller.set_draft("protocol", "openai-chat")
+    action = controller.action("token_plan.discover")
+    return controller, action
+
+
+_ONE_MODEL = {"error_class": None, "http_status": 200, "latency_ms": 20, "mapped": 1,
+              "models": [{"model": "gpt-4o-mini", "canonical": "gpt-4o-mini",
+                          "state": "mapped"}], "rejected": [], "total": 1, "note": ""}
+
+
+def test_discover_success_after_failure_sets_connectivity_ok():
+    controller, action = _run_discover(_ONE_MODEL)
+    assert action.ok is True
+    conn = controller.connectivity_state()
+    assert conn["state"] == "ok"
+    assert conn["target"] == "api.example.com"
+    assert conn["at"]
+    assert "联通正常" in conn["text"] and "1 个模型" in conn["text"]
+    assert "latency_ms" in conn
+
+
+def test_discover_success_from_idle_sets_connectivity_ok():
+    from djb_node.desktop.controller import DesktopController
+
+    source = _DiscoverSource(_discover_sections(confirm_open=False), _ONE_MODEL)
+    controller = DesktopController(source)
+    controller.set_draft("base_url", "https://api.example.com/v1")
+    controller.set_draft("protocol", "openai-chat")
+    assert controller.connectivity_state()["state"] == "idle"
+    action = controller.action("token_plan.discover")
+    assert action.ok is True
+    assert controller.connectivity_state()["state"] == "ok"
+
+
+def test_discover_success_updates_confirm_page_connection_check():
+    controller, action = _run_discover(_ONE_MODEL)
+    assert action.ok is True
+    sections = _discover_sections(confirm_open=True)
+    sections["token_plan"]["connectivity"] = controller.connectivity_state()
+    view = views._token_plan(views.Snapshot(sections))
+    assert view.title == "确认开始共享"
+    checks = [note for note in view.notes if note.startswith("共享前检查：连接正常")]
+    assert checks and "✅" in checks[0] and "还没测通" not in checks[0]
+
+
+def test_discover_zero_models_clears_stale_failure():
+    zero = {"error_class": None, "http_status": 200, "latency_ms": 20,
+            "mapped": 0, "models": [], "rejected": [], "total": 0,
+            "note": "上游返回 0 个模型：检查这个 Key 的权限，或改用「手动填模型」。"}
+    controller, action = _run_discover(zero)
+    conn = controller.connectivity_state()
+    assert conn["state"] != "fail"
+    assert "0 个模型" in conn["text"] and "权限" in conn["text"]
+
+
+def test_discover_failure_keeps_host_and_error_detail():
+    controller, action = _run_discover(None)
+    assert action.ok is False
+    conn = controller.connectivity_state()
+    assert conn["state"] == "fail"
+    assert conn["target"] == "api.example.com"
+    assert "api.example.com" in conn["text"] and "gaierror" in conn["text"]
