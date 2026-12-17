@@ -6,6 +6,28 @@
 > `VERSION.txt` 是**构建期生成**的（built_at / commit / platform），由 `ops/release/build/*` 写入包内，
 > 仓库里不手写 —— 手写一份静态文件会被误读成构建时间。
 
+## 0.7.6 · 2026-12-18
+
+**Token Plan 五步向导 UI 更新 + 本对话热修（REL-20261218-RM-088）**。无协议契约变更
+（根 `spec/openapi.yaml` 1.23.0 不变）。仅客户端 UI/交互 + 缺陷修复 + 一个回滚开关默认值。
+
+- **五步向导（owner 2026-12-18 01:09/01:19 更正定稿）**：① 绑定电脑 → ② 连接模型服务
+  （只保留 协议 / 请求地址 / 共享 Key，**无价格输入**；主按钮「① 测试联通」→ 次按钮
+  「② 保存链接」，未测通时置灰并给 reason「先测试联通」）→ ③ 展示全部模型 →
+  ④ 逐模型设置价格 → ⑤ 开始共享；步骤名/导航/推荐步/`step_fields`/`step_actions` 同步。
+- **`client.tokenplan_ui_v2` 默认 False → True**（0.7.6 默认走五步向导；登记
+  `tests/feature_flag_policy.py` `DEFAULT_ON_APPROVED`；回滚 = 置 false 重启客户端 →
+  旧 Token Plan 单页，零数据迁移）。`client.price_vector` 维持 False（计费口径切换未获
+  owner 明确批准）。
+- **R3-F1**：`_host_of` 对无 scheme 裸串（如把 Key 误填进「请求地址」）不再按 hostname
+  回显，固定占位「（地址格式无法识别）」。
+- **R4-F1**：联通测试 worker 在 `run_connectivity` 之外抛错时 `_apply_connectivity(error)`
+  落 fail 结论（不再粘在「进行中」）。
+- **绑定链路**：`account.bind_device` 先判 `_binding_key_invalid()` → `recover_binding()`；
+  设备码成功（approved + bound_node_id）后解除手动步骤锁回推荐步。
+- **测试**：新增 `tests/test_client_076_20261218.py`；`test_feature_flags` 补 TOKENPLAN
+  两条开关的到期覆盖；`test_tokenplan_ui_v2_20261211` 对齐新默认值与第 3 步主按钮。
+
 ## 0.7.5 · 2026-12-17
 
 **真人测试四项修复（CHG-20261217-04 / CHG-20261217-05：D1/D2）**。无协议契约变更

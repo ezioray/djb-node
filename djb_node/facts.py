@@ -893,10 +893,12 @@ FEATURE_FLAGS["client.onboarding.enabled"] = {
 ONBOARDING_FLAG = "client.onboarding.enabled"
 
 # ── TOKENPLAN v1（2026-12-11 · R3）：三价报价 / 五步向导的客户端回滚开关
-# 两个开关默认关闭：关 → 0.6.x 旧行为（单页完整表格 + 只发 price_min 单价格）。
+# 0.7.6（REL-20261218-RM-088）起 `client.tokenplan_ui_v2` 默认开（owner 2026-12-18
+# 01:09/01:19 更正 + 01:33 授权；登记 tests/feature_flag_policy.py DEFAULT_ON_APPROVED）。
+# `client.price_vector` 仍默认关（计费口径切换未获 owner 明确批准）。
 # 开关只影响**本机界面与上行字段**，不改云端契约、不迁移本机数据、不写账本。
 FEATURE_FLAGS["client.tokenplan_ui_v2"] = {
-    "default": False,
+    "default": True,
     "owner": "lead",
     "expire_at": "2027-03-31",
     "rollback_rule": "置 false 重启客户端 → 回到旧 Token Plan 单页（完整表格 + 旧按钮栏），"

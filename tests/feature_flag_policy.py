@@ -35,4 +35,11 @@ DEFAULT_ON_APPROVED: dict[str, str] = {
         " reports/ROUND3-20261109/client/win-probe.json）。三字段：owner=client-seat /"
         " expire_at=2027-06-30T00:00:00+08:00（2026-11-09 复核续期，原 2026-12-15） / rollback_rule=djb flags --disable 或"
         " DJB_FLAG_CLIENT_PROBE_PERIODIC_ENABLED=false 或 revert ⇒ 仍是真开关",
+    "client.tokenplan_ui_v2":
+        "REL-20261218-RM-088（0.7.6 Token Plan 五步向导 UI 更新）：owner ezio 2026-12-18 "
+        "01:09/01:19 更正定稿 + 01:33 开窗授权（reports/OPEN-WINDOW-REPAIR-20261217/"
+        "OWNER-DECISIONS-20261217.md §DEC-20261218-0133-OWNER-WINDOW-RM088）；"
+        "0.7.6 起默认走五步向导（第 2 步 ① 测试联通 → ② 保存链接）。三字段：owner=lead /"
+        " expire_at=2027-03-31 / rollback_rule=置 false 或 djb flags --disable "
+        "client.tokenplan_ui_v2 重启客户端 ⇒ 回旧 Token Plan 单页，零数据迁移（仍是真开关）",
 }

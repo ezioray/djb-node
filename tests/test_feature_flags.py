@@ -38,6 +38,9 @@ EXPIRE_OVERRIDES = {facts.PLAN_GROUPS_FLAG: "2027-06-30",
                     facts.ONBOARDING_FLAG: "2027-03-31",
                     facts.UPSTREAM_BID_FLAG: "2027-03-31",
                     facts.DEVICE_FLOW_FLAG: "2027-03-31",
+                    # TOKENPLAN v1（2026-12-11 R3；0.7.6 起 ui_v2 默认开）：两条一起到 2027-03-31
+                    facts.TOKENPLAN_UI_FLAG: "2027-03-31",
+                    facts.PRICE_VECTOR_FLAG: "2027-03-31",
                     # R2.4 桌面壳层（node-dev，2026-11-24）：骨架/缓存先跑到年底复核
                     facts.STARTUP_SKELETON_FLAG: "2026-12-31",
                     facts.SNAPSHOT_CACHE_FLAG: "2026-12-31"}

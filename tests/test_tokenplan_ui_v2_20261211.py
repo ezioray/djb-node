@@ -39,10 +39,17 @@ def _core(view):
     return [a for a in view.actions if a.group == "当前步骤"]
 
 
-def test_flags_are_registered_with_three_fields_and_default_off():
+def test_flags_are_registered_with_three_fields_and_default_state():
+    # 0.7.6（REL-20261218-RM-088）：ui_v2 默认开（owner 2026-12-18 01:33 授权，
+    # 已登记 tests/feature_flag_policy.py DEFAULT_ON_APPROVED）；price_vector 仍默认关。
+    from tests.feature_flag_policy import DEFAULT_ON_APPROVED
+
+    ui = facts.FEATURE_FLAGS[facts.TOKENPLAN_UI_FLAG]
+    assert ui["default"] is True and facts.TOKENPLAN_UI_FLAG in DEFAULT_ON_APPROVED
+    vector = facts.FEATURE_FLAGS[facts.PRICE_VECTOR_FLAG]
+    assert vector["default"] is False
     for name in (facts.TOKENPLAN_UI_FLAG, facts.PRICE_VECTOR_FLAG):
         meta = facts.FEATURE_FLAGS[name]
-        assert meta["default"] is False
         assert meta["owner"] and meta["expire_at"] and meta["rollback_rule"]
 
 
@@ -66,7 +73,7 @@ def test_ui_v2_each_step_has_exactly_one_primary_and_one_secondary():
     expected = {
         1: "token_plan.bind_node",
         2: "token_plan.test_connectivity",
-        3: "token_plan.discover",
+        3: "token_plan.open_price_drawer",
         4: "token_plan.save_price",
         5: "token_plan.report",
     }

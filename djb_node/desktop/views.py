@@ -2054,6 +2054,16 @@ def _plan_fee_bps(plan: Mapping[str, Any]) -> int:
     return facts.SERVICE_FEE_BPS
 
 
+# 0.7.6（REL-20261218-RM-088）：五步向导的步骤名（owner 2026-12-18 01:19 定稿）。
+_TOKEN_PLAN_STEP_TITLES = {
+    1: "绑定电脑",
+    2: "连接模型服务",
+    3: "展示全部模型",
+    4: "逐模型设置价格",
+    5: "开始共享",
+}
+
+
 def _recommend_token_plan_step(*, retired: bool, bound: bool | None,
                                has_upstream: bool, connectivity_ok: bool,
                                row_count: int, priced: int) -> int:
@@ -2067,6 +2077,11 @@ def _recommend_token_plan_step(*, retired: bool, bound: bool | None,
     if not has_upstream and not connectivity_ok:
         return 2
     if row_count <= 0:
+        # 0.7.6：测通但还没「② 保存链接」→ 留在第 2 步（旧版会跳去第 3 步，
+        # 客户找不到刚点的「测试联通」结果在哪）。
+        return 2
+    if priced <= 0:
+        # 已保存模型、还没设价：先到第 3 步「展示全部模型」，再逐模型设价。
         return 3
     if priced < row_count:
         return 4
@@ -2195,7 +2210,7 @@ def _token_plan(snapshot: Snapshot) -> View:
     # F30（2026-11-24 真机）：七颗按钮挤一行，1360px 宽时右侧被裁（「开启中继接入」只露一半）。
     # 按「第 1 步 / 第 2 步」分组，每组一行 ≤4 颗。
     plan_actions = [Action("token_plan.add_upstream", "添加模型服务（填地址与密钥）",
-                           primary=True, group="第 2 步 · 接入模型服务")]
+                           primary=True, group="第 2 步 · 连接模型服务")]
     if retired:
         # 清退恢复不在本页直接重启（危险动作留在「接入配置」页二次确认）；
         # 这里只给唯一入口，避免客户在 Token Plan 页反复点「上报」。
@@ -2279,7 +2294,7 @@ def _token_plan(snapshot: Snapshot) -> View:
         _checks = (
             ("节点已绑定", "✅" if bound is True else "❌ 先去「账户与安全」完成绑定"),
             ("连接正常", "✅" if conn_state == "ok"
-             else "⚠️ 还没测通：先回第 2 步点「测试连接」"),
+             else "⚠️ 还没测通：先回第 2 步点「① 测试联通」"),
             ("已定价", ("✅ " + str(priced) + " 个") if priced and not _unpriced
              else ("⚠️ 还有 " + str(_unpriced) + " 个未定价（不会共享）")),
         )
@@ -2326,7 +2341,7 @@ def _token_plan(snapshot: Snapshot) -> View:
                        + str(plan.get("selected_price")) + "；") if plan.get("selected_price")
                       else (("当前选中：" + str(plan.get("selected_model")) + "（未设价）；")
                             if plan.get("selected_model")
-                            else ("还没有模型：先填请求地址与密钥，点读取模型清单；"
+                            else ("还没有模型：先填请求地址与密钥，点「① 测试联通」→「② 保存链接」；"
                                   if not bid_rows
                                   else "先在上面的表格里选一行；")))
                     + "只给旧版单价格用；填了三价就不用填它。USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
@@ -2359,25 +2374,23 @@ def _token_plan(snapshot: Snapshot) -> View:
                     if auto_on else
                     "默认关闭：一次性上报到期不续；要持续接单就打开")),
         Field("设置进度", ("全部步骤" if step == 0 else
-                           "第 " + str(step) + " / 5 步 · " + {
-                               1: "绑定电脑", 2: "接入模型服务", 3: "读取模型",
-                               4: "设置价格", 5: "开始共享"}[step]),
+                           "第 " + str(step) + " / 5 步 · "
+                           + _TOKEN_PLAN_STEP_TITLES[step]),
               key="wizard_step",
               hint=(
                   "点下面的步骤按钮只看这一步；不会改任何数据" if not ui_v2 else
                   ("当前是推荐步骤（完成后会自动进入下一步）；"
                    "点下面的步骤按钮只看这一步，不会改任何数据"
                    if step == recommended_step else
-                   "当前推荐：第 " + str(recommended_step) + " / 5 步 · " + {
-                       1: "绑定电脑", 2: "接入模型服务", 3: "读取模型",
-                       4: "设置价格", 5: "开始共享"}[recommended_step]
+                   "当前推荐：第 " + str(recommended_step) + " / 5 步 · "
+                   + _TOKEN_PLAN_STEP_TITLES[recommended_step]
                    + "；点下面的步骤按钮只看这一步，完成后会自动回到推荐步骤"
                    "（不会改任何数据）"))),
     )
     if bid_rows:
         planned = "已设价 " + str(priced) + " / " + str(len(bid_rows)) + " 个模型"
     else:
-        planned = "还没有上游模型：先填链接与密钥 → 读取模型清单"
+        planned = "还没有上游模型：先填链接与密钥 → ① 测试联通 → ② 保存链接"
     # 2026-11-20：底价区不许再「静默为空」。两种真实现象都必须说出来：
     #   ① 账本读不到（异常被吞）→ 直接显示原因；
     #   ② 账本里有价、但一条都没对上模型表（id 不一致）→ 说明是映射问题，不是没设价。
@@ -2400,26 +2413,33 @@ def _token_plan(snapshot: Snapshot) -> View:
         # 2026-11-20：「测试联通」独立成一步 —— 先探活（只读、不写盘），
         # 拿到「N 个模型 / X ms」再决定要不要保存接入。
         Action("token_plan.test_connectivity",
-               "测试中…（进行中）" if conn_state == "running" else "测试连接",
-               group="第 2 步 · 接入模型服务",
+               "① 测试中…（进行中）" if conn_state == "running" else "① 测试联通",
+               group="第 2 步 · 连接模型服务",
                enabled=conn_state != "running",
                reason="正在测试这一条：结果出来会自动更新（不用重复点）"
                if conn_state == "running" else ""),
-        Action("token_plan.discover", "保存接入并读取模型", group="第 3 步 · 读取模型"),
+        # 0.7.6：② 保存链接 = 保存连接 + 落模型清单（旧版「保存接入并读取模型」太拗口）；
+        # 未测试通过前置灰，reason 写清「先测试联通」。
+        Action("token_plan.discover", "② 保存链接",
+               group="第 2 步 · 连接模型服务",
+               enabled=(conn_state == "ok"),
+               reason=("" if conn_state == "ok" else "先测试联通（① 通过后才能保存链接）")),
         # relay 接入开关默认关闭；以前只在 CLI 报错可见，GUI 表现为「点了没反应」。
         # 这里给一键开启（flag 自带 owner/expire/rollback，失败会回话）。
-        Action("token_plan.enable_relay", "本机代理（高级）", group="第 2 步 · 接入模型服务"),
+        Action("token_plan.enable_relay", "本机代理（高级）",
+               group="第 2 步 · 连接模型服务"),
         # F4：「点了没反应」是缺陷。这两颗不再置灰（置灰的按钮点了不播报），
         # 前提不满足时由动作回一句人话（「先在上面的表格里选一行模型」…）。
         Action("token_plan.open_price_drawer", "编辑三价（弹窗）",
-               group="第 4 步 · 设置价格"),
-        Action("token_plan.save_price", "保存本页三价", group="第 4 步 · 设置价格"),
+               group="第 4 步 · 逐模型设置价格"),
+        Action("token_plan.save_price", "保存本页三价",
+               group="第 4 步 · 逐模型设置价格"),
         Action("token_plan.apply_suggested_price", "填入建议价",
                enabled=bool(suggested_for_selected),
                reason=("" if suggested_for_selected else
                        ("先选一行有云端建议价的模型" if not selected_model
                         else "这一行云端建议价暂缺：不补 0，请手动填写")),
-               group="第 4 步 · 设置价格"),
+               group="第 4 步 · 逐模型设置价格"),
         Action("token_plan.preview_report", "预览共享内容", group="第 5 步 · 开始共享"),
         # R8-F6：一次性上报是**真发**（点击 + 确认 → worker 逐条 POST）。
         # 未绑定 / 无底价 / 正在上报时置灰，并在 reason 里写具体原因（不再说「接口未开通」）。
@@ -2434,9 +2454,9 @@ def _token_plan(snapshot: Snapshot) -> View:
          Action("token_plan.enable_auto_report", "开启持续共享（自动续期）",
                 group="第 5 步 · 开始共享")),
         Action("token_plan.step_1", "① 绑定电脑", group="步骤导航"),
-        Action("token_plan.step_2", "② 接入模型服务", group="步骤导航"),
-        Action("token_plan.step_3", "③ 读取模型", group="步骤导航"),
-        Action("token_plan.step_4", "④ 设置价格", group="步骤导航 · 后半"),
+        Action("token_plan.step_2", "② 连接模型服务", group="步骤导航"),
+        Action("token_plan.step_3", "③ 展示全部模型", group="步骤导航"),
+        Action("token_plan.step_4", "④ 逐模型设置价格", group="步骤导航 · 后半"),
         Action("token_plan.step_5", "⑤ 开始共享", group="步骤导航 · 后半"),
         Action("token_plan.step_all", "显示全部", group="步骤导航 · 后半"),
     ])
@@ -2457,7 +2477,7 @@ def _token_plan(snapshot: Snapshot) -> View:
     else:
         _primary_key = "token_plan.preview_report"
     _step_primary = {1: "token_plan.bind_node", 2: "token_plan.test_connectivity",
-                     3: "token_plan.discover", 4: "token_plan.save_price",
+                     3: "token_plan.open_price_drawer", 4: "token_plan.save_price",
                      5: "token_plan.report"}
     if step and not retired:
         _primary_key = _step_primary[step]
@@ -2483,7 +2503,7 @@ def _token_plan(snapshot: Snapshot) -> View:
         }
         _secondary_by_step = {
             1: "token_plan.refresh",
-            2: "token_plan.refresh",
+            2: "token_plan.discover",
             3: "token_plan.test_connectivity",
             4: "token_plan.preview_report",
             5: "token_plan.preview_report",
@@ -2493,7 +2513,13 @@ def _token_plan(snapshot: Snapshot) -> View:
         _secondary_key = (_secondary_by_step.get(step, "") if step
                           else _secondary_by_primary.get(_primary_key, ""))
         _secondary = _by_key.get(_secondary_key)
-        if (_secondary is None or _secondary.key == _primary_key
+        # 0.7.6：步骤显式指定的次操作要留在「当前步骤」位——第 2 步「② 保存链接」
+        # 在未测通时置灰（reason=「先测试联通」），不能因为置灰就被换成别的按钮。
+        _explicit_step_secondary = (
+            bool(step) and _secondary is not None
+            and _secondary.key != _primary_key and not _is_nav(_secondary))
+        if not _explicit_step_secondary and (
+                _secondary is None or _secondary.key == _primary_key
                 or not _secondary.enabled or _is_nav(_secondary)):
             _secondary = next((_a for _a in plan_actions
                                if _a.key != _primary_key
@@ -2517,7 +2543,8 @@ def _token_plan(snapshot: Snapshot) -> View:
     # 五步向导（2026-12-11 设计定稿）：step=0 保留完整页面；1..5 只显示这一步。
     step_fields = {
         1: {"wizard_step"},
-        2: {"wizard_step", "protocol", "base_url", "upstream_secret"},
+        2: {"wizard_step", "protocol", "base_url", "upstream_secret",
+            "connectivity_state"},
         3: {"wizard_step", "connectivity_state"},
         4: {"wizard_step", "min_price", "price_in_cache_miss", "price_in_cache_hit",
             "price_out", "bid_cloud"},
@@ -2526,9 +2553,9 @@ def _token_plan(snapshot: Snapshot) -> View:
     step_actions = {
         1: {"token_plan.bind_node", "token_plan.refresh",
             "token_plan.goto_access_reset"},
-        2: {"token_plan.test_connectivity", "token_plan.add_upstream",
+        2: {"token_plan.test_connectivity", "token_plan.discover",
             "token_plan.enable_relay", "token_plan.refresh"},
-        3: {"token_plan.discover", "token_plan.test_connectivity",
+        3: {"token_plan.open_price_drawer", "token_plan.test_connectivity",
             "token_plan.enable_relay"},
         4: {"token_plan.open_price_drawer", "token_plan.save_price",
             "token_plan.preview_report"},
@@ -2540,8 +2567,8 @@ def _token_plan(snapshot: Snapshot) -> View:
     visible_fields = tuple(field for field in fields
                            if not step or field.key in step_fields[step])
     # 动作条按步骤顺序分组：同名分组必须连续，否则 1360px 下会出现三个「第 2 步」标题。
-    _group_order = ("第 1 步 · 绑定电脑", "第 2 步 · 接入模型服务",
-                    "第 3 步 · 读取模型", "第 4 步 · 设置价格",
+    _group_order = ("第 1 步 · 绑定电脑", "第 2 步 · 连接模型服务",
+                    "第 3 步 · 展示全部模型", "第 4 步 · 逐模型设置价格",
                     "第 5 步 · 开始共享", "需要处理", "步骤导航", "步骤导航 · 后半")
     plan_actions.sort(key=lambda _a: (_group_order.index(_a.group)
                                       if _a.group in _group_order else len(_group_order)))
@@ -2555,7 +2582,7 @@ def _token_plan(snapshot: Snapshot) -> View:
                       tuple(bid_rows) if step in (3, 4, 5) else (),
                       narrow_hide=("目录",),
                       note=planned + ("｜" + discover_note if discover_note else ""),
-                      empty=("这一步先不展开模型表；点「③ 三价」或「显示全部」查看"
+                      empty=("这一步先不展开模型表；点「④ 逐模型设置价格」或「显示全部」查看"
                              if step in (1, 2) else
                              "还没有模型行：先完成第 2 步"),
                       title="上游报价")
@@ -2571,7 +2598,7 @@ def _token_plan(snapshot: Snapshot) -> View:
                       tuple(bid_rows),
                       narrow_hide=("目录",),
                       note=planned + ("｜" + discover_note if discover_note else ""),
-                      empty=("还没有模型行：填「请求地址」与「密钥」，再点「读取模型清单」。"
+                      empty=("还没有模型行：填「请求地址」与「密钥」，再点「② 保存链接」。"
                              if snapshot.ok("token_plan") else UNAVAILABLE), title="上游报价")
         second_tables = (Table(("上游", "接入", "验证状态", "模型", "最大 QPS", "最近验证"),
                                tuple(rows),
@@ -2582,12 +2609,12 @@ def _token_plan(snapshot: Snapshot) -> View:
     # 动作条已按步骤顺序排好（见 visible_fields 之前），这里直接返回。
     return View(
         key="token_plan", title="提供 Token Plan",
-        subtitle=(("下一步：填「请求地址」和「密钥」→ 点「测试联通性」（只探活，不保存）")
+        subtitle=(("下一步：填「请求地址」和「密钥」→ 点「① 测试联通」（只探活，不保存）")
                   if not (str(plan.get("base_url") or "").strip()
                           and str(plan.get("secret_seen") or "").strip() not in ("", "未保存"))
-                  else (("下一步：点「读取模型清单并保存接入」把模型落到本机")
+                  else (("下一步：点「② 保存链接」把模型落到本机")
                         if not rows else
-                        ("下一步：在表里选一行模型 → 填三价（未命中/命中/输出）"
+                        ("下一步：第 4 步逐模型填三价（未命中/命中/输出）"
                          " → 点「保存本页三价」；也可以点「编辑三价（弹窗）」逐行改"))),
         cards=(
             Card("共享状态", state_text, bound_text + " · 节点 " + mask_node_id(node_id),

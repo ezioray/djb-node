@@ -2059,6 +2059,18 @@ class DesktopApp:
         if error is not None:
             message = "联通测试中断（" + type(error).__name__ + "）：" + str(error)[:120]
             ok = False
+            # R4-F1（0.7.6）：worker 在 run_connectivity 之外抛错时，controller.connectivity
+            # 还停在「running」→ 状态栏永远「进行中」。这里把结论落成 fail（同一套口径）。
+            finish = getattr(self._controller, "_finish_connectivity", None)
+            if callable(finish):
+                try:
+                    from .controller import _host_of
+                    payload = getattr(self, "_connectivity_payload", {}) or {}
+                    target = _host_of(str(payload.get("base_url") or ""))
+                    finish("fail", target, message,
+                           "点一次「① 测试联通」重试；若仍失败，看 logs/djb.log")
+                except Exception:                  # pragma: no cover - 状态写失败不挡重画
+                    pass
         else:
             message = str(getattr(result, "message", "") or "联通测试完成")
             ok = bool(getattr(result, "ok", False))

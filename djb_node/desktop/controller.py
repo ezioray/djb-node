@@ -176,9 +176,13 @@ def _host_of(base_url: str) -> str:
     text = str(base_url or "").strip()
     if not text:
         return "（未填地址）"
+    if "://" not in text:
+        # R3-F1（0.7.6）：无 scheme 的裸串（把 Key 误填进「请求地址」等）绝不按 hostname
+        # 回显 —— 旧实现补 "//" 后会把 sk-xxx 小写成 host 露在界面/日志里。
+        return "（地址格式无法识别）"
     try:
         from urllib.parse import urlsplit
-        parsed = urlsplit(text if "://" in text else "//" + text)
+        parsed = urlsplit(text)
         host = parsed.hostname or ""
         if host:
             if ":" in host:                            # IPv6 字面量
@@ -195,7 +199,7 @@ def _connectivity_next_step(error_class: str, status: Any) -> str:
     """联通失败的**下一步**：按错误类别给可执行动作（不是一句「失败了」）。"""
     code = str(error_class or "")
     if code in ("unauthorized", "forbidden") or status in (401, 403):
-        return "下一步：密钥不对或没有权限 —— 重新粘一次 Key（注意别带空格），再点「测试联通性」"
+        return "下一步：密钥不对或没有权限 —— 重新粘一次 Key（注意别带空格），再点「① 测试联通」"
     if code == "no_models_api" or status == 404:
         return ("下一步：地址要指到兼容 OpenAI 的 /v1（例如 https://api.openai.com/v1），"
                 "不要带 /chat/completions")
@@ -1129,6 +1133,9 @@ class DesktopController:
                 return ActionResult("云端已批准，但没有返回节点 ID；本次不能算绑定成功。"
                                     "请升级到 0.5.9+ 后重新发起，或改用「手输绑定码」。",
                                     ok=False, payload=flow.as_dict())
+            # 0.7.6（REL-20261218-RM-088）：绑定成功要解除手动步骤锁 —— 否则客户上次
+            # 点过「显示全部」/某一步，绑完还停在旧屏，看不到推荐的第 2 步。
+            self._resume_token_plan_auto()
             # 绑定成功后重新取数：绑定状态/收款面板都要立刻反映
             return ActionResult("绑定成功：这台电脑已经绑到你的账户（" + flow.user_code + "）"
                                 "（USDT 收款地址是另一件事：在本页「③ 提交 USDT 收款地址」"
@@ -1154,6 +1161,11 @@ class DesktopController:
                    enabled=bool(self.device_flow_enabled()))
         except Exception:                                  # pragma: no cover - 日志不可用
             pass
+
+        # 0.7.6（REL-20261218-RM-088）：密钥已失效（41201 client_key_revoked 等）时
+        # 先走自动恢复（与手输绑定码 `account.bind` 同一口径），不拿旧钥硬试。
+        if self._binding_key_invalid():
+            return self.recover_binding()
 
         if not self.device_flow_enabled():
             # RC15-039 #11：以前甩半条 CLI（`djb auth --bind`）当解决方案——客户没有终端
@@ -2085,7 +2097,7 @@ class DesktopController:
 
         第 1 步就在本页下方「添加接入」（协议 / 请求地址 / 密钥 → 读取模型清单）。
         """
-        return ActionResult("在下方「添加接入」填：协议 → 请求地址 → 密钥，再点「读取模型清单」。",
+        return ActionResult("在下方「添加接入」填：协议 → 请求地址 → 密钥，再点「① 测试联通」→「② 保存链接」。",
                             effect="goto", payload="token_plan")
 
     def _act_token_plan_enable_relay(self, *, confirm=None) -> ActionResult:
@@ -2107,7 +2119,7 @@ class DesktopController:
             extra = dict(config.extra or {})
             flags = dict(extra.get("feature_flags") or {})
             if flags.get(facts_mod.RELAY_FLAG):
-                return ActionResult("中继接入已经开着：直接点「读取模型清单」即可。",
+                return ActionResult("中继接入已经开着：直接点「② 保存链接」即可。",
                                     effect="refresh")
             flags[facts_mod.RELAY_FLAG] = True
             extra["feature_flags"] = flags
@@ -2116,17 +2128,17 @@ class DesktopController:
         except Exception as exc:                        # noqa: BLE001 - 配置坏了别打崩 UI
             return ActionResult("开启失败（" + type(exc).__name__ + "）；配置未改动", ok=False)
         return ActionResult("已开启中继接入（" + facts_mod.RELAY_FLAG
-                            + "）：现在点「读取模型清单并保存接入」就能落地。",
+                            + "）：现在点「① 测试联通」→「② 保存链接」就能落地。",
                             effect="refresh")
 
-    CONNECTIVITY_IDLE_TEXT = "还没测过：填好请求地址与密钥后点「测试联通性」"
+    CONNECTIVITY_IDLE_TEXT = "还没测过：填好请求地址与密钥后点「① 测试联通」"
 
     def connectivity_state(self) -> dict[str, Any]:
         """视图读的联通状态（永远有话说：没测过也有「下一步」）。"""
         state = dict(self.connectivity or {})
         if not state:
             return {"state": "idle", "text": self.CONNECTIVITY_IDLE_TEXT,
-                    "next": "点上面「测试联通性」即可（只探活，不保存）",
+                    "next": "点上面「① 测试联通」即可（只探活，不保存）",
                     "at": "", "target": ""}
         return state
 
@@ -2143,7 +2155,7 @@ class DesktopController:
         if not base_url:
             text = "先填「请求地址」（例如 https://api.openai.com/v1）"
             self.connectivity = {"state": "fail", "text": text, "target": "",
-                                 "next": "填完再点「测试联通性」；本机不会保存任何东西",
+                                 "next": "填完再点「① 测试联通」；本机不会保存任何东西",
                                  "at": _now_iso()}
             return ActionResult(text, ok=False)
         fn = getattr(self.source, "discover_upstream_models", None)
@@ -2211,10 +2223,10 @@ class DesktopController:
         took = (" / " + str(int(latency)) + " ms") if isinstance(latency, (int, float)) else ""
         message = ("联通正常：读到 " + str(total) + " 个模型（能对上目录 "
                    + str(mapped) + " 个）" + took + "；还没保存，确认无误再点"
-                   + "「读取模型清单并保存接入」。")
+                   + "「② 保存链接」。")
         return self._finish_connectivity(
             "ok", target, message,
-            "下一步：点「读取模型清单并保存接入」把这些模型落成本地上游（这一步才写配置）",
+            "下一步：点「② 保存链接」把这些模型落成本地上游（这一步才写配置）",
             total=total)
 
     def _finish_connectivity(self, state: str, target: str, text: str, next_step: str,

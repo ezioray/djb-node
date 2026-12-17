@@ -98,7 +98,7 @@ def test_success_writes_result_and_next_step():
     state = controller.connectivity_state()
     assert result.ok and state["state"] == "ok"
     assert "联通正常" in state["text"] and "3 个模型" in state["text"]
-    assert "读取模型清单并保存接入" in state["next"]
+    assert "② 保存链接" in state["next"]
     view = vw.build_view("token_plan", controller._snapshot_for_views())
     field = next(item for item in view.fields if item.key == "connectivity_state")
     assert field.tone == "mint" and "联通正常" in field.value
