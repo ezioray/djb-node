@@ -5588,6 +5588,28 @@ def _default_home() -> str:
     return str(resolve_home())
 
 
+def _setup_desktop_logging(home: str | os.PathLike | None, demo: bool, view: str) -> None:
+    """2026-12-18 真机：桌面进程此前**从不**调 setup_logging → ``desktop.action.*`` 全丢
+    （djb.log 里只有 daemon 的 channel.*/daemon.*）。入口先落一条 ``desktop.start``，
+    之后 ``app._on_action`` 的 start/done 才会写进同一份 djb.log。失败一律静默：
+    日志不可用绝不能拖垮启动。
+    """
+    if demo:
+        return None
+    try:
+        from ..config import Paths, load_config
+        from ..logging_setup import event, setup_logging
+
+        target = os.fspath(home) if home else _default_home()
+        paths = Paths(str(target))
+        cfg = load_config(paths)
+        setup_logging(paths.log_file, level=str(getattr(cfg, "log_level", "") or "info"))
+        event("desktop.start", view=str(view))
+    except Exception:                                  # pragma: no cover - 日志不阻断
+        return None
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="djb desktop", description="TokenBank · 桌面控制台（13 视图）")
     parser.add_argument("--home", help="本机数据目录（默认 $DJB_HOME 或 ~/.djb）")
@@ -5608,6 +5630,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 自举结论（尤其 start_daemon 的 no-cli / timeout）仍要带进数据层：
     # 「接入配置」页的「节点进程」字段靠它说出真因，而不是只说「daemon 未运行」
     controller = make_controller(home=args.home, demo=args.demo, boot=None)
+    _setup_desktop_logging(args.home, args.demo, args.view)
     try:
         # prefs_home 必须显式给：demo 数据源没有 home，不给就会把主题偏好写到真实 ~/.djb
         app = DesktopApp(controller, on_quit=lambda: None,

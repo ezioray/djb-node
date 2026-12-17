@@ -201,3 +201,41 @@ def test_recovery_failed_blocked_actions_use_short_reason_only():
         assert act.enabled is False
         assert "自动恢复失败" not in act.reason
         assert "节点密钥待恢复" in act.reason
+
+
+# ───────────────────────────────────── 7. 2026-12-18 真机：桌面进程日志落盘
+def test_setup_desktop_logging_writes_desktop_start_and_action_events(tmp_path):
+    """桌面进程从未调 setup_logging → desktop.* 全丢（djb.log 只有 daemon 的）。"""
+    import logging
+
+    from djb_node.desktop.app import _setup_desktop_logging
+    from djb_node.logging_setup import LOGGER_NAME, event
+
+    logger = logging.getLogger(LOGGER_NAME)
+    old_handlers = list(logger.handlers)
+    old_level = logger.level
+    try:
+        home = tmp_path / "home"
+        _setup_desktop_logging(str(home), False, "overview")
+        event("desktop.action.start", action="refresh")
+        text = (home / "logs" / "djb.log").read_text(encoding="utf-8")
+        assert "desktop.start" in text
+        assert "desktop.action.start" in text
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            try:
+                handler.close()
+            except Exception:                     # noqa: BLE001
+                pass
+        for handler in old_handlers:
+            logger.addHandler(handler)
+        logger.setLevel(old_level)
+
+
+def test_setup_desktop_logging_demo_does_not_touch_the_real_log(tmp_path):
+    from djb_node.desktop.app import _setup_desktop_logging
+
+    home = tmp_path / "demo-home"
+    _setup_desktop_logging(str(home), True, "overview")
+    assert not (home / "logs" / "djb.log").exists()
