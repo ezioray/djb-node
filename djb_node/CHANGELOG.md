@@ -6,6 +6,23 @@
 > `VERSION.txt` 是**构建期生成**的（built_at / commit / platform），由 `ops/release/build/*` 写入包内，
 > 仓库里不手写 —— 手写一份静态文件会被误读成构建时间。
 
+## 0.7.5 · 2026-12-17
+
+**真人测试四项修复（CHG-20261217-04 / CHG-20261217-05：D1/D2）**。无协议契约变更
+（根 `spec/openapi.yaml` 1.23.0 为服务端 additive 字段；本机兼容旧云端）。仅源码/测试，
+构建、签名、发布与下载面回填仍需独立复核 + owner 新窗口 + release-manager。
+
+- **本机身份 / 2FA**：云端 profile 401/不可用时账户页回退本机 `security.node_id` 与失败原因；
+  `credential_invalid` 按真实 `status.reason` 判定（兼容旧 `reason_code`），直接说明节点密钥
+  失效并给重新绑定路径；2FA 改为可选，未开启不出现「开启 2FA」入口，已开启仅非 primary 管理链接。
+- **短码点击绑定**：解析云端 additive `verification_uri_complete`；旧云端只回 `verify_url` 时
+  本机补 `?user_code=`；自动打开带码链接并保留手输兜底。
+- **Token Plan 第 3 步**：`run_discover` 成功后覆盖旧 `connectivity=fail`（D2）；失败保留目标域名/
+  底层原因并写持久状态；读取失败/保存动作与操作指引/按钮分层。
+- **兼容边界**：旧客户端 0.7.4 忽略新增字段仍可用；新客户端对旧云端缺 `verification_uri_complete`
+  走本机兜底；生产 `POST /api/v1/node/register` 500 需 owner 另票注入 `DJB_NODE_MASTER_KEY`
+  （不是本版本代码可修）；#3 仍待 owner 提供第 3 步 URL 复现。
+
 ## 0.7.4 · 2026-12-15
 
 **R2 保留 + Token Plan 向导自动步骤 + 收据本机验签 / `no_local` 修复 + 费率快照提示**
