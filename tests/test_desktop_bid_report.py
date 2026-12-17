@@ -103,8 +103,12 @@ class _Source:
 
 
 @pytest.fixture
-def env(home, paths, store, credentials, mock):
+def env(home, paths, store, credentials, mock, monkeypatch):
     """已绑定 + 网关指向 mock + 一本账本可写的最小环境。"""
+    # 0.7.6：client.tokenplan_ui_v2 默认 True（五步向导 + 确认页）。本文件用例验证
+    # R8-F6「确认弹窗」旧路径（回滚开关 ui_v2=false 即此路径）；UI v2 确认页路径
+    # 见 test_tokenplan_ui_v2_20261211 / test_client_076_20261218。
+    monkeypatch.setenv("DJB_FLAG_CLIENT_TOKENPLAN_UI_V2", "false")
     _point_at_mock(paths, mock)
     credentials.set_node(NODE_ID, CLIENT_KEY)
     return {"home": home, "paths": paths, "store": store, "mock": mock,

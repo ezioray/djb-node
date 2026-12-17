@@ -2341,7 +2341,7 @@ def _token_plan(snapshot: Snapshot) -> View:
                        + str(plan.get("selected_price")) + "；") if plan.get("selected_price")
                       else (("当前选中：" + str(plan.get("selected_model")) + "（未设价）；")
                             if plan.get("selected_model")
-                            else ("还没有模型：先填请求地址与密钥，点「① 测试联通」→「② 保存链接」；"
+                            else ("还没有模型：填地址与密钥，点「① 测试联通」→「② 保存链接」；"
                                   if not bid_rows
                                   else "先在上面的表格里选一行；")))
                     + "只给旧版单价格用；填了三价就不用填它。USD/百万 token，最小 0.01；低于此价不成交，平台抽 "
@@ -2422,8 +2422,10 @@ def _token_plan(snapshot: Snapshot) -> View:
         # 未测试通过前置灰，reason 写清「先测试联通」。
         Action("token_plan.discover", "② 保存链接",
                group="第 2 步 · 连接模型服务",
-               enabled=(conn_state == "ok"),
-               reason=("" if conn_state == "ok" else "先测试联通（① 通过后才能保存链接）")),
+               # 向导模式（ui_v2）必须 ① 测通才可保存；回滚到旧单页时保持旧行为（恒可点）。
+               enabled=(conn_state == "ok") if ui_v2 else True,
+               reason=("" if (not ui_v2 or conn_state == "ok")
+                       else "先测试联通（① 通过后才能保存链接）")),
         # relay 接入开关默认关闭；以前只在 CLI 报错可见，GUI 表现为「点了没反应」。
         # 这里给一键开启（flag 自带 owner/expire/rollback，失败会回话）。
         Action("token_plan.enable_relay", "本机代理（高级）",

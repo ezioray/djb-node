@@ -200,8 +200,9 @@ def test_save_and_preview_stay_clickable_so_a_click_is_never_silent():
     for key in ("token_plan.save_price", "token_plan.preview_report"):
         action = next(item for item in view.actions if item.key == key)
         assert action.enabled is True
-    assert "保存接入" in next(item for item in view.actions
-                              if item.key == "token_plan.discover").label
+    # 0.7.6：按钮文案改为「② 保存链接」（旧「保存接入并读取模型」）
+    assert next(item for item in view.actions
+                if item.key == "token_plan.discover").label == "② 保存链接"
 
 
 # ─────────────────────────────────────────────── 动作（本地保存 / 预览 / 上报）
@@ -390,10 +391,12 @@ def test_switching_rows_refreshes_price_inputs_and_does_not_write_row_a_into_row
         root.destroy()
 
 
-def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path):
+def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path, monkeypatch):
     """持续共享：视图只读 controller 注入的真状态；开关真的写本机 flag（默认关）。"""
     from djb_node.config import Paths, load_config
 
+    # 0.7.6：ui_v2 默认 True 会按推荐步只显示第 2 步；本用例看整页字段 → 用回滚开关
+    monkeypatch.setenv("DJB_FLAG_CLIENT_TOKENPLAN_UI_V2", "false")
     source = _Source(_Store())
     source._home = str(tmp_path)
     controller = _controller(source)

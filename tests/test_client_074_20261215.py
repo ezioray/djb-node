@@ -43,9 +43,14 @@ def test_wizard_recommended_step_math():
     assert _recommend_token_plan_step(
         retired=False, bound=True, has_upstream=False, connectivity_ok=False,
         row_count=0, priced=0) == 2
+    # 0.7.6：测通但还没「② 保存链接」（row_count=0）→ 留在第 2 步；
+    # 已保存模型但还没设价（priced=0）→ 第 3 步「展示全部模型」。
     assert _recommend_token_plan_step(
         retired=False, bound=True, has_upstream=True, connectivity_ok=True,
-        row_count=0, priced=0) == 3
+        row_count=0, priced=0) == 2
+    assert _recommend_token_plan_step(
+        retired=False, bound=True, has_upstream=True, connectivity_ok=True,
+        row_count=2, priced=0) == 3
     assert _recommend_token_plan_step(
         retired=False, bound=True, has_upstream=True, connectivity_ok=True,
         row_count=2, priced=1) == 4
@@ -72,7 +77,7 @@ def test_wizard_manual_step_is_temporary_and_show_all_does_not_lock():
     # 手动看第 4 步只是临时屏，仍有 1 主 1 次
     manual = vw._token_plan(_snapshot(step=4, step_explicit=True))
     field4 = next(f for f in manual.fields if f.key == "wizard_step")
-    assert field4.value == "第 4 / 5 步 · 设置价格"
+    assert field4.value == "第 4 / 5 步 · 逐模型设置价格"
     assert "完成后会自动回到推荐步骤" in field4.hint
     core = [a for a in manual.actions if a.group == "当前步骤"]
     assert [a.key for a in core] == ["token_plan.save_price", "token_plan.preview_report"]
@@ -564,13 +569,13 @@ def test_views_fee_hint_uses_snapshot_and_default():
 
 
 # ─────────────────────────────────────────────── 版本 / 契约不动
-def test_client_version_is_0_7_5_and_contract_untouched():
+def test_client_version_is_0_7_6_and_contract_untouched():
     from djb_node import __version__
 
-    assert __version__ == "0.7.5"
-    assert facts.CLIENT_VERSION == "0.7.5"
+    assert __version__ == "0.7.6"
+    assert facts.CLIENT_VERSION == "0.7.6"
     root = Path(__file__).resolve().parents[1]
-    assert 'version = "0.7.5"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "0.7.6"' in (root / "pyproject.toml").read_text(encoding="utf-8")
 
 
 # ─────────────────────────────────────────────── 审计修复：acked 本地副本不截断新收据

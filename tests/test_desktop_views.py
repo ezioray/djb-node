@@ -380,7 +380,7 @@ def test_token_plan_empty_state_tells_customer_what_to_do():
     view = vw.build_view("token_plan", snapshot)
     text = view.plain_text()
     assert "你还没有接入任何 Token Plan" in text
-    assert "读取模型清单" in text                               # 空态必须给下一步，不是只说暂无
+    assert "① 测试联通" in text                               # 空态必须给下一步，不是只说暂无
     assert view.table is not None and not view.table.rows
     assert not view.tables[0].rows
 
@@ -1725,7 +1725,7 @@ def test_token_plan_subtitle_tells_the_next_action():
     """F28：页面副标题改成「下一步做什么」，首屏就有操作焦点（不再是功能清单）。"""
     view = vw.build_view("token_plan", _token_plan_snapshot(upstreams=()))
     assert view.subtitle.startswith("下一步："), view.subtitle
-    assert "测试联通性" in view.subtitle
+    assert "① 测试联通" in view.subtitle
 
 
 def test_token_plan_price_hint_is_short_and_free_of_engineer_words():
@@ -1772,10 +1772,9 @@ def test_token_plan_action_bar_is_grouped_by_step():
     view = vw.build_view("token_plan", _token_plan_snapshot(upstreams=()))
     groups = vw.action_groups(view.actions)
     assert len(groups) >= 2
-    assert [t for t, _ in groups] == ["第 1 步 · 绑定电脑", "第 2 步 · 接入模型服务",
-                                     "第 3 步 · 读取模型", "第 4 步 · 设置价格",
-                                     "第 5 步 · 开始共享", "步骤导航",
-                                     "步骤导航 · 后半"]
+    assert [t for t, _ in groups] == ["第 1 步 · 绑定电脑", "第 2 步 · 连接模型服务",
+                                     "第 4 步 · 逐模型设置价格", "第 5 步 · 开始共享",
+                                     "步骤导航", "步骤导航 · 后半"]
     for title, members in groups:
         assert len(members) <= 4, title + " 一行有 " + str(len(members)) + " 颗"
 
@@ -1962,7 +1961,7 @@ def test_token_plan_min_price_hint_points_at_discover_when_table_empty():
     fields = {field.key: field for field in
               vw.build_view("token_plan", ds.Snapshot(sections)).fields}
     hint = fields["min_price"].hint
-    assert "读取模型清单" in hint
+    assert "② 保存链接" in hint
     assert "先在上面的表格里选一行" not in hint
 
 
