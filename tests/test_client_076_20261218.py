@@ -239,3 +239,34 @@ def test_setup_desktop_logging_demo_does_not_touch_the_real_log(tmp_path):
     home = tmp_path / "demo-home"
     _setup_desktop_logging(str(home), True, "overview")
     assert not (home / "logs" / "djb.log").exists()
+
+
+# ───────────────────────────────────── 8. 2026-12-18 真机：检查更新完成后状态条不回退
+def test_update_check_result_updates_controller_message_so_status_line_is_not_stale():
+    """worker 结束只写 last_update、不改 message → 120 s 后状态条回退成「正在检查更新…」。"""
+    from djb_node.desktop.controller import DesktopController
+    from djb_node.desktop.datasource import FakeDataSource
+
+    class _Manager:
+        def check(self):
+            return {"state": "no_source", "current_version": "0.7.6"}
+
+        def apply(self):
+            return {"installed": False, "state": "no_source", "message": "没有更新清单"}
+
+    controller = DesktopController(FakeDataSource({"status": {"state": "online"}}),
+                                   cli=None, update_factory=lambda: _Manager())
+    controller.update_via = lambda kind: True             # 有异步通道：先回「正在检查…」
+    pending = controller.action("update.check")
+    assert "正在检查更新" in pending.message
+    assert controller.message == pending.message
+
+    action = controller.run_update_check()                # worker 线程跑完
+    assert controller.message == action.message
+    assert "暂无更新源" in controller.message
+    assert "正在检查更新" not in controller.message
+    assert "正在检查更新" not in controller.status_line()
+
+    applied = controller.run_update_apply()
+    assert controller.message == applied.message
+    assert "未安装：" in controller.message

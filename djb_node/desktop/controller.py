@@ -2750,7 +2750,12 @@ class DesktopController:
                       "message": "本机更新检查不可用（" + type(exc).__name__ + "："
                                  + str(exc)[:80] + "）"}
         self.last_update = result
-        return self.update_result_to_action(result)
+        action = self.update_result_to_action(result)
+        # 2026-12-18 真机（CHG-20261218-01 F-04）：worker 结束只写 last_update、不改
+        # message → 粘住的失败提示 120 s 退场后，_status_line() 又拿「正在检查更新…（…）」
+        # 当常驻状态（和 _finish_connectivity 同一类坑）。结束时把 message 对齐到结果。
+        self.message = action.message
+        return action
 
     @staticmethod
     def update_result_to_action(result: Mapping[str, Any]) -> ActionResult:
@@ -2802,13 +2807,16 @@ class DesktopController:
                 where = "安装包：" + os.path.join(str(paths.versions_dir), version, "artifact.bin") + "；"
             except Exception:                          # 取不到路径不影响主结论
                 where = ""
-            return ActionResult("已下载待安装 " + version
-                                + "（校验通过；安装器上线前不自动换装，重启不改变运行版本）。"
-                                + where + "当前运行的仍是原版本。",
-                                ok=True, effect="update", payload=result)
-        state = str(result.get("state") or "")
-        reason = str(result.get("message") or "更新器没有给出原因（state=" + state + "）")
-        return ActionResult("未安装：" + reason, ok=False, effect="update", payload=result)
+            action = ActionResult("已下载待安装 " + version
+                                  + "（校验通过；安装器上线前不自动换装，重启不改变运行版本）。"
+                                  + where + "当前运行的仍是原版本。",
+                                  ok=True, effect="update", payload=result)
+        else:
+            state = str(result.get("state") or "")
+            reason = str(result.get("message") or "更新器没有给出原因（state=" + state + "）")
+            action = ActionResult("未安装：" + reason, ok=False, effect="update", payload=result)
+        self.message = action.message
+        return action
 
     def _act_update_download(self, *, confirm=None) -> ActionResult:
         """「去下载页手动下载」：只在 ``no_artifact`` 时出现（本平台没发包 ≠ 没有更新）。"""
