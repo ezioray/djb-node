@@ -1812,6 +1812,13 @@ def _agent(snapshot: Snapshot) -> View:
     agent = _section(snapshot, "agent")
     upstream = agent.get("upstream") if isinstance(agent.get("upstream"), Mapping) else {}
     downlink = agent.get("downlink") if isinstance(agent.get("downlink"), Mapping) else {}
+    # F-05（2026-12-18 真机）：空地址原来把「未设置」当成**字段值**预填进输入框 →
+    # 什么都不改直接点「保存上行地址」，「未设置」会被 validate_url 当用户输入拒掉
+    # （「OpenAI 请求地址必须是 http(s):// 开头的地址」报红、保存被拦）。
+    # 改成 placeholder：空框才显示灰字，聚焦即清、失焦恢复；_on_action 收集草稿时
+    # 占位态按空串提交（app.py 的 _placeholder_active），空 = 保持原值。
+    openai_url = str(upstream.get("openai") or "")
+    anthropic_url = str(upstream.get("anthropic") or "")
     return View(
         key="agent", title="Agent 接入",
         subtitle="① 客户端 → Agent 上行   ② Agent → TokenBank 下行",
@@ -1819,10 +1826,12 @@ def _agent(snapshot: Snapshot) -> View:
                Card("下行", "已下发" if downlink.get("url") else "未设置",
                     "只读地址 + scoped token（掩码）", "muted")),
         fields=(
-            Field("OpenAI 请求地址", str(upstream.get("openai") or "未设置"),
-                  key="openai_base_url", editable=True, hint=BASE_URL_HINT),
-            Field("Anthropic 请求地址", str(upstream.get("anthropic") or "未设置"),
-                  key="anthropic_base_url", editable=True, hint=BASE_URL_HINT),
+            Field("OpenAI 请求地址", openai_url,
+                  key="openai_base_url", editable=True, hint=BASE_URL_HINT,
+                  placeholder="未设置"),
+            Field("Anthropic 请求地址", anthropic_url,
+                  key="anthropic_base_url", editable=True, hint=BASE_URL_HINT,
+                  placeholder="未设置"),
             Field("下行 本机入口", str(downlink.get("url") or "未设置"), key="agent_downlink_url",
                   hint="只读：由服务端下发"),
             Field("下行 scoped token", str(downlink.get("token") or "—"), key="scoped_token",

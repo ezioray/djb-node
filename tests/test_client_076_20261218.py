@@ -270,3 +270,24 @@ def test_update_check_result_updates_controller_message_so_status_line_is_not_st
     applied = controller.run_update_apply()
     assert controller.message == applied.message
     assert "未安装：" in controller.message
+
+
+# ───────────────────────────── 9. 2026-12-18 真机：Agent 接入空态用占位，不把「未设置」当值
+def test_agent_empty_url_fields_use_placeholder_not_value():
+    """空地址原来预填「未设置」当字段值 → 点「保存上行地址」被 validate_url 拒（F-05 真机）。"""
+    from djb_node.desktop.datasource import Snapshot
+
+    empty = Snapshot({"agent": {"upstream": {"openai": "", "anthropic": ""},
+                                "downlink": {"url": "", "token": "—"}, "note": ""}})
+    fields = {field.key: field for field in vw.build_view("agent", empty).fields}
+    for key in ("openai_base_url", "anthropic_base_url"):
+        assert fields[key].value == ""
+        assert fields[key].placeholder == "未设置"
+    assert "未设置" not in fields["openai_base_url"].value
+
+    filled = Snapshot({"agent": {"upstream": {"openai": "https://api.openai.com/v1",
+                                              "anthropic": ""},
+                                 "downlink": {}, "note": ""}})
+    fields2 = {field.key: field for field in vw.build_view("agent", filled).fields}
+    assert fields2["openai_base_url"].value == "https://api.openai.com/v1"
+    assert fields2["anthropic_base_url"].value == ""
