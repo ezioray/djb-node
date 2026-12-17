@@ -172,13 +172,23 @@ def _now_iso() -> str:
 
 
 def _host_of(base_url: str) -> str:
-    """从请求地址里取 host:port 给人看（不带 path/query —— 地址正文不进界面文案）。"""
+    """从请求地址里取 host:port 给人看（不带 userinfo/path/query/fragment）。"""
     text = str(base_url or "").strip()
     if not text:
         return "（未填地址）"
-    rest = text.split("://", 1)[-1]
-    host = rest.split("/", 1)[0]
-    return host or text
+    try:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(text if "://" in text else "//" + text)
+        host = parsed.hostname or ""
+        if host:
+            if ":" in host:                            # IPv6 字面量
+                host = "[" + host + "]"
+            port = parsed.port
+            return host + (":" + str(port) if port else "")
+    except ValueError:
+        pass
+    # 解析失败也不把原文（可能含凭据）写到界面；只留一个占位
+    return "（地址格式无法识别）"
 
 
 def _connectivity_next_step(error_class: str, status: Any) -> str:
@@ -2171,6 +2181,11 @@ class DesktopController:
                                              "换一台已接通的机器，或看 logs/djb.log")
         try:
             result = fn(base_url, protocol, secret) or {}
+        except UsageError as exc:
+            note = str(exc.message or "").strip() or "请求地址或协议不合法"
+            return self._finish_connectivity(
+                "fail", target, "联通失败：" + note,
+                "按提示修正「请求地址 / 协议」后重试；未保存任何配置")
         except Exception as exc:                        # noqa: BLE001 - 失败要给人话
             return self._finish_connectivity(
                 "fail", target, "联通失败（" + type(exc).__name__ + "）",

@@ -266,3 +266,31 @@ def test_discover_usage_error_surfaces_reason_not_class_name():
     conn = controller.connectivity_state()
     assert conn["state"] == "fail"
     assert "必须使用 https://" in conn["text"]
+
+
+def test_host_of_strips_userinfo_path_query_and_keeps_port():
+    from djb_node.desktop.controller import _host_of
+
+    assert _host_of("https://api.example.com/v1") == "api.example.com"
+    assert _host_of("http://127.0.0.1:3000/v1") == "127.0.0.1:3000"
+    heard = _host_of("https://user:pass@example.com/v1?api_key=sk-SECRET-123")
+    assert heard == "example.com"
+    assert "sk-SECRET" not in heard and "pass" not in heard
+    assert _host_of("https://example.com?api_key=sk-SECRET-123") == "example.com"
+
+
+def test_connectivity_usage_error_surfaces_reason_not_class_name():
+    from djb_node.desktop.controller import DesktopController
+
+    msg = "第三方中转站必须使用 https://（仅回环允许 http://；自签证书需显式 pin 指纹）"
+    source = _RelayErrorSource(_discover_sections(confirm_open=True), msg)
+    controller = DesktopController(source)
+    action = controller.run_connectivity({
+        "base_url": "http://192.168.51.29:3000/v1", "protocol": "openai-chat",
+        "secret": "sk-test"})
+    assert action.ok is False
+    assert "必须使用 https://" in action.message
+    assert "RelayError" not in action.message
+    conn = controller.connectivity_state()
+    assert conn["state"] == "fail"
+    assert "必须使用 https://" in conn["text"]
