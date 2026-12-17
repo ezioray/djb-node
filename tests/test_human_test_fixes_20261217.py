@@ -36,6 +36,19 @@ def test_profile_failure_keeps_local_node_identity():
     assert not any(action.key == "account.open_2fa_page" for action in view.actions)
 
 
+def test_credential_invalid_profile_failure_explains_rebind():
+    node_id = "n_00006b01d4b57b388438cb2807b37923"
+    view = views.build_view("account", views.Snapshot({
+        "account": {"profile": None, "security": {"node_id": node_id},
+                    "note": "账户资料暂不可用：认证失败（401）"},
+        "status": {"reason_code": "credential_invalid", "state": "paused"},
+        "access": {"binding": {}},
+    }))
+    fields = {field.key: field for field in view.fields}
+    note = fields["profile_note"].value
+    assert "credential_invalid" in note and "重新绑定" in note
+
+
 def test_2fa_off_is_optional_and_never_pushed():
     view = views.build_view("account", _snapshot({
         "profile": {"node_id": "n_abcdef0123456789", "twofa_enabled": False},

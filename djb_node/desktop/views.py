@@ -3051,6 +3051,13 @@ def _account(snapshot: Snapshot) -> View:
     binding = access.get("binding") if isinstance(access.get("binding"), Mapping) else {}
     unavailable = _missing(snapshot, ("account",))
     profile_note = str(account.get("note") or "").strip()
+    status_section = _section(snapshot, "status")
+    status_reason = str(status_section.get("reason_code") or "").strip()
+    if not profile_available and status_reason == "credential_invalid":
+        # 2026-12-17 日志证据（djb.log channel.auth_failed → daemon credential_invalid）：
+        # 云端 401 不是网络问题，是节点密钥已失效；直接告诉用户怎么恢复，别只说「读取失败」。
+        profile_note = ("节点密钥已失效（credential_invalid）：云端拒绝了本机凭据；"
+                        "在下方「" + GROUP_BIND + "」重新绑定即可恢复本机身份")
     # 节点侧接口给的是**节点身份**（node_id/state/region/platform/bound），
     # 旧/演示形状给的是账户（email/role/2FA）；两种都如实展示，缺的字段给「—」。
     # 2026-12-17 真人测试：云端 profile 401/网络失败时 profile={}，旧实现只看云端
@@ -3154,8 +3161,10 @@ def _account(snapshot: Snapshot) -> View:
         fields.append(Field("云端资料",
                             profile_note or "云端资料暂不可用",
                             key="profile_note", tone="amber", group=GROUP_IDENTITY,
-                            hint="本机节点身份仍在（上面显示的是本机凭据）；"
-                                 "检查网络/登录状态后点刷新，或重新绑定"))
+                            hint=("本机节点身份仍在（上面显示的是本机凭据）；"
+                                  + ("点下方「重新绑定」恢复云端连接"
+                                     if status_reason == "credential_invalid" else
+                                     "检查网络/登录状态后点刷新，或重新绑定"))))
     if node_id and email:
         fields.append(Field("邮箱", str(email), key="email", hint="登录后在服务端修改",
                             group=GROUP_IDENTITY))
