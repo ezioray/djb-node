@@ -44,7 +44,8 @@ from .access import ACCESS_FILE, AccessConfig, FileAccessStore, mask_secret
 __all__ = [
     "DATA_SOURCE_HINT", "DataSource", "FakeDataSource", "LocalDataSource", "NullDataSource",
     "ProviderError", "RingLog", "SECTIONS", "Snapshot", "UNAVAILABLE", "Unavailable",
-    "benchmark", "gpu_devices", "local_facts", "parse_rocm_smi", "parse_nvidia_smi",
+    "benchmark", "cli_command", "gpu_devices", "local_facts", "parse_rocm_smi",
+    "parse_nvidia_smi",
 ]
 
 #: 统一不可用文案（基准 §3：未知/未接线 = 灰 + 「暂不可用」）
@@ -59,6 +60,30 @@ SECTIONS: tuple[str, ...] = (
 )
 #: 日志级别（与 :data:`djb_node.facts.LOG_LEVELS` 一致 + warning/error）
 LOG_LEVELS: tuple[str, ...] = ("debug", "info", "warning", "error", "critical")
+
+
+def cli_command(argv: Sequence[str]) -> list[str]:
+    """CLI 子进程命令行：打包后**优先用同目录 djb-node**，否则回落到 python -m。
+
+    为什么（owner #2 / F3）：onefile 里 `sys.executable` 是桌面端自己，`-m djb_node`
+    会让 CPython 在**同一份 onefile** 上再解包一次（真机约 6 s/次，首屏前两次 ⇒ ~12 s）。
+    同目录的 `djb-node.exe` 是独立的控制台 onefile，仍然要解包，但复用的是同一目录的
+    压缩包映像与系统缓存，实测明显更快；更重要的是：找不到兄弟文件时**行为与旧版一致**。
+
+    桌面动作通道（``app._make_cli_runner``）与数据层（``LocalDataSource._cli_command``）
+    共用这一口径：冻结包的 windowed GUI 入口（``sys.executable`` = djb-desktop.exe）
+    执行 ``-m djb_node`` 是静默空操作（exit 0、stdout 空），不能当 CLI 子进程入口
+    （CHG-20261217-07：0.7.5 Windows 冻结包「保存共享模型/保存接入」必失败）。
+    """
+    items = list(argv)
+    if bool(getattr(sys, "frozen", False)):
+        here = os.path.dirname(os.path.abspath(sys.executable))
+        names = ("djb-node.exe",) if os.name == "nt" else ("djb-node",)
+        for name in names:
+            candidate = os.path.join(here, name)
+            if os.path.isfile(candidate):
+                return [candidate, *items]
+    return [sys.executable, "-m", "djb_node", *items]
 
 
 class ProviderError(RuntimeError):
@@ -470,20 +495,9 @@ class LocalDataSource:
     def _cli_command(self, argv: Sequence[str]) -> list[str]:
         """CLI 子进程命令行：打包后**优先用同目录 djb-node**，否则回落到 python -m。
 
-        为什么（owner #2 / F3）：onefile 里 `sys.executable` 是桌面端自己，`-m djb_node`
-        会让 CPython 在**同一份 onefile** 上再解包一次（真机约 6 s/次，首屏前两次 ⇒ ~12 s）。
-        同目录的 `djb-node.exe` 是独立的控制台 onefile，仍然要解包，但复用的是同一目录的
-        压缩包映像与系统缓存，实测明显更快；更重要的是：找不到兄弟文件时**行为与旧版一致**。
+        规则与说明统一在 :func:`cli_command`（数据层与桌面动作通道共用）。
         """
-        items = list(argv)
-        if bool(getattr(sys, "frozen", False)):
-            here = os.path.dirname(os.path.abspath(sys.executable))
-            names = ("djb-node.exe",) if os.name == "nt" else ("djb-node",)
-            for name in names:
-                candidate = os.path.join(here, name)
-                if os.path.isfile(candidate):
-                    return [candidate, *items]
-        return [sys.executable, "-m", "djb_node", *items]
+        return cli_command(argv)
 
     def _cli_runner(self, argv: Sequence[str]) -> Mapping[str, Any]:
         """只读子进程：``python -m djb_node <argv> --json``（与托盘同一条路径）。"""

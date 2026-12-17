@@ -30,7 +30,8 @@ from typing import Any, Mapping, Sequence
 from .access import ACCESS_FILE, RELOAD_DAEMON_DOWN, RELOAD_FAILED, RELOAD_OK, RELOAD_UNSUPPORTED
 from .access import AccessService, FileAccessStore
 from .controller import DEFAULT_MESSAGE, DesktopController, LocalControlChannel
-from .datasource import SECTIONS, FakeDataSource, LocalDataSource, ProviderError, Snapshot
+from .datasource import (SECTIONS, FakeDataSource, LocalDataSource, ProviderError, Snapshot,
+                         cli_command)
 from ..platform.no_window import subprocess_window_kwargs
 from . import theme as dual          # 双主题：色板 + 偏好 + 动效助手
 from .a11y import install as install_a11y   # 读屏（MSAA）；**静态 import**，别改成 import_module
@@ -5434,13 +5435,15 @@ def _make_cli_runner(home):
         不进 shell 历史、不进进程列表。
         """
         import subprocess
-        import sys
 
         env = dict(os.environ)
         env["DJB_HOME"] = str(home)
-        command = [sys.executable, "-m", "djb_node", *argv]
         if "--json" not in argv:
-            command.append("--json")
+            argv = [*argv, "--json"]
+        # 与数据层同一条口径（datasource.cli_command）：冻结包里 sys.executable 是
+        # windowed 的 djb-desktop.exe，`-m djb_node` 会 exit 0 但 stdout 为空 →
+        # 「本地命令输出不是 JSON」。冻结时优先叫同目录的 djb-node(.exe) 兄弟文件。
+        command = cli_command(argv)
         try:
             # 与 datasource._cli_runner 同一条规矩：子进程是我们自己的 CLI，它按 UTF-8
             # 写 stdout（cli.main()._enable_utf8_stdio），这里必须显式按 UTF-8 解，
