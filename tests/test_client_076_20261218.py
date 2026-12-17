@@ -162,3 +162,42 @@ def test_recommend_step_stays_on_step2_until_save_link():
                row_count=3, priced=1) == 4
     assert rec(retired=False, bound=True, has_upstream=True, connectivity_ok=True,
                row_count=3, priced=3) == 5
+
+
+# ───────────────────────────────────── 6. 2026-12-18 真机：恢复失败态不叠字/不炸版
+def test_recovery_failure_with_cli_message_does_not_double_prefix():
+    """CLI「自动恢复失败：…；下一步：…」不得与本页模板叠字（0.7.6 真机）。"""
+    from djb_node.desktop.datasource import ProviderError
+
+    def cli(argv):
+        raise ProviderError("自动恢复失败：这台电脑的节点身份在云端存在冲突；"
+                            "下一步：重试一次，或到网页端解绑后重新绑定")
+
+    controller = DesktopController(FakeDataSource({
+        "account": {"profile": {}, "security": {}, "note": ""},
+        "access": {"binding": {"state": "unbound"}},
+    }), cli=cli)
+    result = controller.action("account.bind_recover")
+    assert result.ok is False
+    assert result.message == ("自动恢复失败：这台电脑的节点身份在云端存在冲突；"
+                              "点此重试 / 到网页端解绑后重新绑定")
+    assert result.message.count("自动恢复失败") == 1
+    assert "下一步" not in result.message
+    assert controller.binding_recovery_reason == "这台电脑的节点身份在云端存在冲突"
+
+
+def test_recovery_failed_blocked_actions_use_short_reason_only():
+    """同一条长 reason 不许在 3 个置灰入口旁各渲一列（真机炸版）。"""
+    controller = DesktopController(FakeDataSource({
+        "account": {"profile": {}, "security": {"node_id": "n_1"}, "note": ""},
+        "access": {"binding": {"state": "unbound"}},
+    }))
+    controller.binding_recovery = "failed"
+    controller.binding_recovery_reason = "这台电脑的节点身份在云端存在冲突"
+    view = controller.show("account")
+    assert view.plain_text().count("自动恢复失败") == 1
+    for key in ("account.bind", "account.logout"):
+        act = next(a for a in view.actions if a.key == key)
+        assert act.enabled is False
+        assert "自动恢复失败" not in act.reason
+        assert "节点密钥待恢复" in act.reason

@@ -267,6 +267,25 @@ def _recovery_reason(exc: BaseException) -> str:
     return public_reason(str(exc), default="本机命令没跑通")
 
 
+def _recovery_cause(reason: object) -> str:
+    """把「自动恢复失败」的原因收敛成**一句原因**（去重前缀 + 掐掉 CLI 自带的下一步尾巴）。
+
+    CLI ``auth --recover`` 的失败 message 是
+    ``自动恢复失败：<因>；下一步：重试一次，或到网页端解绑后重新绑定``，
+    而本页模板自己还会写一遍「自动恢复失败：{reason}；点此重试 / 到网页端解绑后重新绑定」
+    并给下一步 hint —— 不归一就会叠成「自动恢复失败：自动恢复失败：…；下一步：…」（
+    2026-12-18 0.7.6 真机）。
+    """
+    text = public_reason(reason)
+    prefix = "自动恢复失败："
+    if text.startswith(prefix):
+        text = text[len(prefix):].strip()
+    for marker in ("；下一步：", "；下一步:"):
+        if marker in text:
+            text = text.split(marker, 1)[0].strip()
+    return text or public_reason(None)
+
+
 def _bind_already_bound_message(bound_at: Any) -> str:
     """「已经绑定该账户」的**成功**提示：重复绑定没有副作用，但要说清「本来就绑着」。"""
     stamp = str(bound_at or "").strip()
@@ -2448,7 +2467,7 @@ class DesktopController:
         return ActionResult(BIND_RECOVER_SUCCESS_TEXT, effect="refresh")
 
     def _binding_recovery_failed(self, reason: Any) -> ActionResult:
-        text = public_reason(reason)
+        text = _recovery_cause(reason)
         self.binding_recovery = "failed"
         self.binding_recovery_reason = text
         # effect=refresh：失败态也要**立刻**重画（字段 + 两条下一步按钮）；

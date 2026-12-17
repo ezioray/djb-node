@@ -3127,6 +3127,13 @@ def _account(snapshot: Snapshot) -> View:
     elif recovery_state == "failed":
         recovery_text = BIND_RECOVER_FAILED_TEMPLATE.format(reason=recovery_reason)
     recovery_blocked = bool(recovery_state)
+    # 置灰入口旁只要一句短话：长文只在「节点密钥」字段出现**一次**。
+    # （2026-12-18 真机 0.7.6：同一条长 reason 挂在 3 个置灰入口上各渲一列 → 整页炸版。）
+    recovery_block_reason = ""
+    if recovery_state == "recovering":
+        recovery_block_reason = BIND_RECOVERING_TEXT
+    elif recovery_state == "failed":
+        recovery_block_reason = "节点密钥待恢复：先点「" + BIND_RECOVER_RETRY_LABEL + "」"
     if unavailable and can_bind:
         # unavailable 是 tuple（每个不可用数据域一条原因）：只给账户这一条追加可操作解释，
         # 别把整页顶部变成一长串。
@@ -3270,7 +3277,7 @@ def _account(snapshot: Snapshot) -> View:
     if device_on and can_bind:
         actions.append(Action("account.bind_device", "在浏览器确认绑定", primary=True,
                               enabled=device_state not in ("pending",) and not recovery_blocked,
-                              reason=(recovery_text if recovery_blocked else
+                              reason=(recovery_block_reason if recovery_blocked else
                                       ("正在等待网页确认（" + format_short_code(device.get("user_code"))
                                        + "）：确认后本机会自动接上；要重来先点「停止等待」"
                                        if device_state == "pending" else "")),
@@ -3293,7 +3300,7 @@ def _account(snapshot: Snapshot) -> View:
         actions.append(Action("account.bind", "绑定网页端" if not device_on else "手输绑定码",
                               primary=not device_on and not recovery_blocked,
                               enabled=not recovery_blocked,
-                              reason=recovery_text if recovery_blocked else "",
+                              reason=recovery_block_reason if recovery_blocked else "",
                               group=GROUP_BIND))
     # 2026-12-17 真人测试：2FA 是可选安全设置，不应在账户页被当成必做步骤推销。
     # 只有已经开启时才保留「去控制台管理 2FA」入口；未开启/未知时不再显示「开启 2FA」，
@@ -3375,7 +3382,7 @@ def _account(snapshot: Snapshot) -> View:
          else "清除本机节点身份（用于重新注册）"),
         danger=True,
         enabled=bool(security.get("node_id")) and not recovery_blocked,
-        reason=(recovery_text if recovery_blocked else
+        reason=(recovery_block_reason if recovery_blocked else
                 ("" if security.get("node_id")
                  else ("本机无凭据（解绑要清本机密钥）" if node_id else "尚未登录"))),
         group=GROUP_IDENTITY))
