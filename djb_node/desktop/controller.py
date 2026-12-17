@@ -2221,6 +2221,11 @@ class DesktopController:
                             **extra: Any) -> ActionResult:
         self.connectivity = {"state": state, "target": target, "text": text,
                              "next": next_step, "at": _now_iso(), **extra}
+        # 2026-12-18 Windows 真机（CHG-20261217-07 F4）：worker 结束时只写 connectivity
+        # 不改 message → 成功后没有 sticky error 兜底，_update_status() 拿旧 message
+        # （「进行中：正在连接 …」）把 toast 盖掉，状态栏永远停在「进行中」。
+        # 同步路径由 action() 写 self.message = result.message，这里对齐同一口径。
+        self.message = text
         if state == "ok":
             self._resume_token_plan_auto()
         return ActionResult(text, ok=(state == "ok"), effect="connectivity",

@@ -166,3 +166,28 @@ def test_real_click_shows_status_text_within_200ms(monkeypatch):
             root.destroy()
         except Exception:                            # pragma: no cover
             pass
+
+
+# ── CHG-20261217-07 F4：worker 结束不更新 message → 状态栏成功也停在「进行中」
+def test_success_updates_controller_message_so_status_line_is_not_stuck_running():
+    controller, _source = _controller()
+    controller.connectivity_via = lambda payload: True
+    controller.action("token_plan.test_connectivity")
+    assert "进行中" in controller.message
+    controller.run_connectivity({"base_url": "https://api.example.com/v1",
+                                  "protocol": "openai", "secret": "sk-test"})
+    assert "联通正常" in controller.message
+    assert "进行中" not in controller.message
+    assert "联通正常" in controller.status_line()
+    assert "进行中" not in controller.status_line()
+
+
+def test_failure_also_updates_controller_message():
+    controller, _source = _controller(result={"error_class": "unauthorized",
+                                               "http_status": 401, "note": "连不上"})
+    controller.connectivity_via = lambda payload: True
+    controller.action("token_plan.test_connectivity")
+    controller.run_connectivity({"base_url": "https://api.example.com/v1",
+                                  "protocol": "openai", "secret": "sk-test"})
+    assert "联通失败" in controller.message
+    assert "进行中" not in controller.message
