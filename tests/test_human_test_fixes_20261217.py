@@ -238,3 +238,31 @@ def test_discover_failure_keeps_host_and_error_detail():
     assert conn["state"] == "fail"
     assert conn["target"] == "api.example.com"
     assert "api.example.com" in conn["text"] and "gaierror" in conn["text"]
+
+
+# ── CHG-20261217-07：discover 的配置校验错误（RelayError/UsageError）要直接说人话
+class _RelayErrorSource(_DiscoverSource):
+    def __init__(self, sections, message):
+        super().__init__(sections, None)
+        self._message = message
+
+    def discover_upstream_models(self, base_url, protocol, secret):
+        from djb_node.relay import RelayError
+        raise RelayError(self._message)
+
+
+def test_discover_usage_error_surfaces_reason_not_class_name():
+    from djb_node.desktop.controller import DesktopController
+
+    msg = "第三方中转站必须使用 https://（仅回环允许 http://；自签证书需显式 pin 指纹）"
+    source = _RelayErrorSource(_discover_sections(confirm_open=True), msg)
+    controller = DesktopController(source)
+    controller.set_draft("base_url", "http://192.168.51.29:3000/v1")
+    controller.set_draft("protocol", "openai-chat")
+    action = controller.action("token_plan.discover")
+    assert action.ok is False
+    assert "必须使用 https://" in action.message
+    assert "RelayError" not in action.message
+    conn = controller.connectivity_state()
+    assert conn["state"] == "fail"
+    assert "必须使用 https://" in conn["text"]

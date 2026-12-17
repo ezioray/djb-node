@@ -35,6 +35,7 @@ from .views import (BIND_RECOVER_FAILED_TEMPLATE, BIND_RECOVER_RETRY_LABEL,
                     _suggested_price_values, build_view, public_reason,
                     token_plan_recommended_step)
 from .. import facts
+from ..errors import UsageError
 
 __all__ = ["ActionResult", "ControlOutcome", "DesktopController", "LocalControlChannel",
            "SUB_CONTROL", "SUB_RECEIPTS", "SUB_TASKS"]
@@ -1424,6 +1425,18 @@ class DesktopController:
         except ProviderError as exc:
             self.discover_message = ""
             return ActionResult("读取失败：" + exc.reason, ok=False)
+        except UsageError as exc:
+            # 配置校验错误（例如 http:// 非回环、URL 带凭据）是**用户可改**的输入问题：
+            # 旧实现落到下面 except Exception，只显示「读取失败（RelayError）」，把真正
+            # 原因藏掉。这里把 DjbError.message 原样透出（校验文案不回显 URL/密钥）。
+            note = str(exc.message or "").strip() or "请求地址或协议不合法"
+            self.discover_message = ""
+            self.connectivity = {
+                "state": "fail", "target": _host_of(base_url),
+                "text": "读取失败：" + note,
+                "next": "按提示修正「请求地址 / 协议」后重试（未保存任何配置）",
+                "at": _now_iso()}
+            return ActionResult("读取失败：" + note, ok=False, effect="connectivity")
         except Exception as exc:
             self.discover_message = ""
             return ActionResult("读取失败（" + type(exc).__name__ + "）；未保存任何配置。",
