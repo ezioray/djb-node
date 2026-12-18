@@ -2465,15 +2465,19 @@ class DesktopController:
                     "next": "点上面「① 测试联通」即可（只探活，不保存）",
                     "at": "", "target": ""}
         # #4（0.7.8 / 设计 03）：字段改过 → 旧结果作废，回到「还没测试过」。
+        # 没有草稿上下文（worker 直调 run_connectivity、或三个字段都空）时不判失效：
+        # 否则「没填过草稿的直调」会被误判成「字段改过了」。
         if state.get("state") in ("ok", "fail") and state.get("fingerprint"):
-            current = self._connectivity_fingerprint(
-                str(self.drafts.get("protocol") or ""),
-                str(self.drafts.get("base_url") or ""),
-                str(self.drafts.get("upstream_secret") or ""))
-            if current != str(state.get("fingerprint")):
-                return {"state": "idle", "text": "还没测试过（字段改过了）",
-                        "next": "点密钥右边的「测试联通性」重新测一次（只探活，不保存）",
-                        "at": "", "target": ""}
+            draft_protocol = str(self.drafts.get("protocol") or "").strip()
+            draft_url = str(self.drafts.get("base_url") or "").strip()
+            draft_secret = str(self.drafts.get("upstream_secret") or "").strip()
+            if draft_protocol or draft_url or draft_secret:
+                current = self._connectivity_fingerprint(draft_protocol, draft_url,
+                                                         draft_secret)
+                if current != str(state.get("fingerprint")):
+                    return {"state": "idle", "text": "还没测试过（字段改过了）",
+                            "next": "点密钥右边的「测试联通性」重新测一次（只探活，不保存）",
+                            "at": "", "target": ""}
         return state
 
     def _act_token_plan_test_connectivity_inline(self, *, confirm=None) -> ActionResult:
