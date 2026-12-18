@@ -33,6 +33,7 @@ __all__ = [
     "VIEWS",
     "VIEW_KEYS", "VIEW_TITLES", "View", "build_view", "build_views", "page_kicker",
     "YIELD_PRESET_BY_KEY", "YIELD_PRESET_BY_LABEL", "YIELD_TIERS",
+    "A2_MANIFEST_PATH", "A2_PROMPT", "A2_RECEIPT_NOTE", "A2_ROLE", "A2_STEPS", "A2_BOUNDARY",
     "Filter", "with_field_errors",
 ]
 
@@ -1808,6 +1809,93 @@ def _earnings(snapshot: Snapshot) -> View:
     )
 
 
+# ── A2（本机 Agent）接入：功能说明 + 可粘贴提示词（0.7.8 回流）────────────────────
+# 票：``changes/CR-20261208-CLIENT-AGENT-A2-PROMPT.md``（§2 功能说明 / §3 提示词 / §4 五字段）。
+# 旧分支 ``feat/client-nav-a2-20261208``（537ce6a + f2ff29f）已开发，0.7.7 漏带 →
+# CHG-20261219-02 §18.3 决定 0.7.8 按 0.7.7 V5 导航结构原样移植（不 merge 整包、不重设计）。
+# 文案一份两处用（客户端 + ``/console/agent``，CR §5.5）；A2_READY 解析留 0.7.9。
+#: A2 清单的**首选落盘路径**（只在文案里出现；客户端不读、不写这个文件）
+A2_MANIFEST_PATH = "~/.djb/a2.json"
+
+#: 这一页到底在做什么：A1 / A2 两种共享接法的分工（客户语言，不出现内部词）
+A2_ROLE = (
+    "共享额度有两种接法：A1 在「绑定 Token Plan」里直填上游 Key（只存本机安全存储，"
+    "Key 不出本机、日志不落明文）；A2 就是这一页 —— 你的 Agent 已经登录了订阅、拿不到"
+    "可复制的 Key，于是让它在你自己的机器上起一个只监听 127.0.0.1 的转发口（proxy），"
+    "请求由它转给它本来就能用的上游。凭据始终留在 Agent 里：客户端不读、平台不收。"
+)
+
+#: 三步入门（票面 §2 原话的三步，落在说明之后、提示词之前）
+A2_STEPS = (
+    "三步入门：① 在上面填上游请求地址（OpenAI 填到 /v1，Anthropic 填服务根地址，"
+    "两路填一路就够）；② 把下面这段 A2 提示词整段交给你自己的 Agent；"
+    "③ 让它在你的机器上把转发口起好，并把清单写进 " + A2_MANIFEST_PATH + "。"
+)
+
+#: 三条边界（票面 §2 末尾）：客户最需要知道「什么不会发生」
+A2_BOUNDARY = (
+    "三条边界：凭据不出你的设备；出口是你自己的 IP；A2 的转发口只绑 127.0.0.1 —— "
+    "不开局域网、不开公网，也不改动其他 provider 的配置。"
+)
+
+#: 提示词前的说明（提示词本身只用占位符与默认值，不含任何密钥）
+A2_PROMPT_LEAD = (
+    "下面这段 A2 提示词只用占位符与默认值、不含任何密钥；照原样整段给你的 Agent 即可："
+)
+
+#: A2 提示词（票面 §3 v1 的落地版）：让客户**自己的** Agent 在本机造一个转发 proxy。
+#:
+#: 硬约束（测试会扫）：不出现任何真实凭据形态（``sk-`` / ``djb_sc_`` / ``Bearer`` /
+#: 长 hex），``credential_ref`` 只写路径或环境变量名；只绑 127.0.0.1；清单落
+#: :data:`A2_MANIFEST_PATH`。
+A2_PROMPT = """\
+你是我的 DJB A2 接入助手。目标：在这台机器上做一个只监听本机的转发代理（proxy），把 OpenAI / Anthropic 兼容请求转发给我这个 Agent 已经在用的上游额度。凭据只留在本机：不上传、不打印、不写进仓库、不发到聊天窗口。请直接动手，不要只给步骤说明。
+
+客户端给我的参数（括号里是默认值）：
+- 监听地址：127.0.0.1:8791（端口默认 8791；只许绑本机，禁止 0.0.0.0，不许开局域网/公网）
+- 对外模型标识：用我这条订阅实际能调的模型 ID
+- 并发上限：2
+- 清单落盘：~/.djb/a2.json（chmod 600）
+
+第一步 选后端形态（选真能跑通的那种）：
+A. HTTP 直转：我已经有能调通的 OpenAI / Anthropic 兼容上游地址，或本机能用环境变量、本机凭据文件调通。
+B. CLI 包装：我只有订阅账号、没有可编程 Key —— 由 proxy 调本机 CLI，把输出转成 OpenAI 兼容响应。
+
+第二步 写 proxy（单文件，优先 Python 3 标准库，不装新依赖），落盘到 ~/.djb/a2_proxy.py，必须实现：
+1. GET  /healthz              → {"ok":true,"mode":"A 或 B"}，不含任何凭据
+2. GET  /v1/models            → 至少有我声明的模型
+3. POST /v1/chat/completions  → 转发；stream=true 时按 SSE 原样透传
+4. 并发超过上限就返回 429；上游 4xx/5xx 原样返回状态码与错误类型，绝不伪造成功
+5. 不落请求正文；日志只记 method / path / status / latency_ms / usage token 数
+6. 凭据只从环境变量或本机凭据文件读：不进命令行参数、不进日志、不进 git
+
+第三步 跑起来并自测：后台启动（pid 写 ~/.djb/a2.pid）→ 请求 /healthz 与 /v1/models → 发一条 max_tokens=8 的最小请求，确认 200 且带回 usage。
+
+第四步 写清单 ~/.djb/a2.json（chmod 600），五个字段缺一不可：
+endpoint / model / credential_ref / concurrency_limit / receipt_sample
+- credential_ref 只写路径或环境变量名（例如 env:你的变量名、~/.djb/a2.json），绝不写明文
+- receipt_sample 用刚才那次真实调用的结构：{"model":…,"prompt_tokens":…,"completion_tokens":…,"latency_ms":…,"status":…}
+
+第五步 只输出下面这一段，方便我留档：
+A2_READY
+endpoint=http://127.0.0.1:8791/v1
+model=<实际模型 ID>
+credential_ref=<路径或环境变量名>
+concurrency_limit=2
+receipt_sample=<一行 JSON>
+
+失败就输出 A2_FAILED: <HTTP 状态码或错误类型>，不要编造成功；如果我这条订阅根本没有任何可编程入口，就输出 A2_UNSUPPORTED: <原因>，我改用 A1（在客户端直接填 Key）。
+
+约束：只用我已经有权使用的额度与接口；不读、不上传我的订阅凭据；不改动其他 provider 的配置；要装包、改系统设置、开防火墙时先问我；不把请求内容写进日志或文件。"""
+
+#: 五字段回执契约（票面 §4）：客户端**只校验结构**，永不读取凭据值
+A2_RECEIPT_NOTE = (
+    "回执五字段（缺一不可）：endpoint / model / credential_ref / concurrency_limit / "
+    "receipt_sample。credential_ref 只写引用 —— 清单路径 " + A2_MANIFEST_PATH +
+    " 或环境变量名，绝不写明文；客户端只校验结构，不读取凭据。"
+)
+
+
 def _agent(snapshot: Snapshot) -> View:
     agent = _section(snapshot, "agent")
     upstream = agent.get("upstream") if isinstance(agent.get("upstream"), Mapping) else {}
@@ -1821,7 +1909,9 @@ def _agent(snapshot: Snapshot) -> View:
     anthropic_url = str(upstream.get("anthropic") or "")
     return View(
         key="agent", title="Agent 接入",
-        subtitle="① 客户端 → Agent 上行   ② Agent → TokenBank 下行",
+        subtitle=("这一页让本机把上游模型的调用权交给 Agent 侧使用：客户端只转发、计量、"
+                  "签收据，凭据始终留在你自己的 Agent 里。"
+                  "① 客户端 → Agent 上行   ② Agent → TokenBank 下行"),
         cards=(Card("上行", "OpenAI + Anthropic 两路", "可编辑请求地址", "default"),
                Card("下行", "已下发" if downlink.get("url") else "未设置",
                     "只读地址 + scoped token（掩码）", "muted")),
@@ -1837,9 +1927,19 @@ def _agent(snapshot: Snapshot) -> View:
             Field("下行 scoped token", str(downlink.get("token") or "—"), key="scoped_token",
                   secret=True, hint="只显示掩码，无法在此复制"),
         ),
-        actions=(Action("agent.save", "保存上行地址", primary=True),),
+        actions=(
+            Action("agent.save", "保存上行地址", primary=True),
+            # 提示词 38 行，客户要「整段粘给自己的 Agent」；notes 里的 Label 不能选中，
+            # 没有这颗按钮，三步入门的第 ② 步就只能靠命令行导出（CR-20261208）。
+            Action("agent.copy_prompt", "复制 A2 提示词", group="A2 接入"),
+        ),
         unavailable=_missing(snapshot, ("agent",)),
-        notes=(str(agent.get("note") or "凭据不上屏、不进日志。"),),
+        # CR-20261208：说明段 → 三步 → 边界 → 提示词 → 五字段（顺序即阅读顺序）。
+        # 数据层自带 note 时放最后：它是本机事实（如「下行令牌只读展示」），不是教学文案。
+        notes=tuple(filter(None, (
+            A2_ROLE, A2_STEPS, A2_BOUNDARY, A2_PROMPT_LEAD, A2_PROMPT, A2_RECEIPT_NOTE,
+            str(agent.get("note") or "凭据不上屏、不进日志。"),
+        ))),
     )
 
 

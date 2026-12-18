@@ -997,6 +997,21 @@ class DesktopController:
     def _act_agent_save(self, *, confirm=None) -> ActionResult:
         return self.save_agent()
 
+    def _act_agent_copy_prompt(self, *, confirm=None) -> ActionResult:
+        """把 A2 提示词整段交给剪贴板（``effect="copy"``，不写文件、不发请求）。
+
+        为什么需要它：提示词落在 ``View.notes`` 里时，Tk 的 Label **不可用鼠标选中**，
+        客户只能靠 ``--export-text`` 去导出——「三步入门」的第 ② 步当场就断了。
+        复制走的是全仓既有的 copy 通道（``app._apply_result`` → ``copy_text``），
+        所以这里只要把文本作为 ``payload`` 返回，不需要动渲染层。
+        """
+        from . import views as _views                   # 延迟导入：避免投影层 ↔ 控制器循环
+        text = str(getattr(_views, "A2_PROMPT", "") or "")
+        if not text.strip():
+            return ActionResult("暂不可用（本版本没有内置 A2 提示词）。", ok=False)
+        return ActionResult(f"已复制 A2 提示词（{len(text.splitlines())} 行），"
+                            "粘给你自己的 Agent 即可。", effect="copy", payload=text)
+
     def _act_access_reload(self, *, confirm=None) -> ActionResult:
         return self.probe_reload()
 
