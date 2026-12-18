@@ -302,6 +302,8 @@ class Filter:
     action: str = ""
     #: 一句话说明「筛选影响什么、不影响什么」
     hint: str = ""
+    #: 控件形态（0.7.8 加性）：``select`` = 下拉（默认，0.7.7 行为）；``text`` = 输入框（搜索）。
+    kind: str = "select"
 
     def current_text(self) -> str:
         for value, text in self.options:
@@ -1373,7 +1375,9 @@ def _local_check_text(row: Mapping[str, Any]) -> str:
     return MARK_IDLE + " 未校验"
 
 
-def _receipt_rows(rows: Any) -> list[Row]:
+def _receipt_rows(rows: Any, *, with_model: bool = False) -> list[Row]:
+    """收据行 → 表格行。``with_model=True`` 时在「时间」后加「模型」列（0.7.8 / #9 收据页）；
+    默认 False 保持概览「最近收据」的 5 列不变（只加不改）。"""
     result: list[Row] = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, Mapping):
@@ -1397,18 +1401,96 @@ def _receipt_rows(rows: Any) -> list[Row]:
         check_text = _local_check_text(row)
         code = str(row.get("rejected_code") or "").strip()
         short = (mark + " " + (chinese or state) + ((" " + code) if code else "")).strip()
-        result.append(Row((identifier or "—", str(row.get("created_at") or row.get("ts") or "—"),
-                           _num(row.get("tokens") or row.get("tokens_total")),
+        stamp = str(row.get("created_at") or row.get("ts") or "—")
+        tokens = _num(row.get("tokens") or row.get("tokens_total"))
+        if with_model:
+            model = str(row.get("model") or "—")
+            result.append(Row((identifier or "—", stamp, model, tokens,
+                               mark + " " + label, check_text),
+                              key=identifier, tone=tone_for_state(state),
+                              narrow=((_short_id(identifier) or "—"), stamp, model, tokens,
+                                      short,
+                                      _LOCAL_CHECK_SHORT.get(
+                                          str(row.get("local_check") or ""), check_text))))
+            continue
+        result.append(Row((identifier or "—", stamp,
+                           tokens,
                            mark + " " + label, check_text),
                           key=identifier,
                           # 窄窗只留码，中文解释在详情抽屉/备注里，不丢信息也不挤爆列
                           narrow=((_short_id(identifier) or "—"),
-                                  str(row.get("created_at") or row.get("ts") or "—"),
-                                  _num(row.get("tokens") or row.get("tokens_total")),
+                                  stamp,
+                                  tokens,
                                   short,
                                   _LOCAL_CHECK_SHORT.get(
                                       str(row.get("local_check") or ""), check_text))))
     return result
+
+
+#: #9（0.7.8）：收据状态 → 筛选用的四组（设计 09：全部 / 已结算 / 已拒绝 / 已过期）。
+#: 状态域在 0.7.7 有 10+ 种取值，**枚举别漏**：未知状态归不进来就只在「全部」里出现（不丢行）。
+_RECEIPT_STATE_GROUP = {
+    "accepted": "settled", "verified": "settled", "ok": "settled", "done": "settled",
+    "settled": "settled", "completed": "settled",
+    "rejected": "rejected", "failed": "rejected", "error": "rejected",
+    "expired": "expired",
+}
+
+
+def tone_for_state(state: str) -> str:
+    return ("mint" if state in ("accepted", "verified", "ok", "done", "settled")
+            else "amber" if state in ("pending", "buffered", "recorded")
+            else "red" if state in ("rejected", "expired", "failed", "error")
+            else "default")
+
+
+def _receipt_time_ok(row: Mapping[str, Any], time_filter: str, now: datetime) -> bool:
+    """时间筛选（近 7 天 / 今天 / 近 30 天 / 全部）。时间读不出来的行**不丢**（只受其它筛选约束）。"""
+    if time_filter == "all":
+        return True
+    moment = _parse_ts(row.get("created_at") or row.get("issued_at") or row.get("ts"))
+    if moment is None:
+        return True
+    delta = (now - moment).total_seconds()
+    if time_filter == "today":
+        return 0 <= delta <= 86400 or moment.date() == now.date()
+    if time_filter == "7d":
+        return delta <= 7 * 86400
+    if time_filter == "30d":
+        return delta <= 30 * 86400
+    return True
+
+
+def _filter_receipts(rows: list[Mapping[str, Any]], filters: Mapping[str, Any], *,
+                     now: datetime | None = None) -> list[Mapping[str, Any]]:
+    """收据筛选：**全部本机做**（设计 09：不发请求、不碰后端、不写账本）。"""
+    time_filter = str(filters.get("time") or "7d")
+    state_filter = str(filters.get("state") or "all")
+    check_filter = str(filters.get("check") or "all")
+    model_filter = str(filters.get("model") or "all")
+    query = str(filters.get("q") or "").strip().lower()
+    moment = datetime.now(timezone.utc) if now is None else now
+    kept: list[Mapping[str, Any]] = []
+    for row in rows:
+        if not _receipt_time_ok(row, time_filter, moment):
+            continue
+        state = str(row.get("state") or row.get("status") or "")
+        if state_filter != "all" and _RECEIPT_STATE_GROUP.get(state) != state_filter:
+            continue
+        check = str(row.get("local_check") or "")
+        if check_filter == "unverified" and check in ("match", "mismatch"):
+            continue
+        if check_filter in ("match", "mismatch") and check != check_filter:
+            continue
+        if model_filter != "all" and str(row.get("model") or "") != model_filter:
+            continue
+        if query:
+            hay = (str(row.get("receipt_id") or row.get("id") or "") + " "
+                   + str(row.get("model") or "")).lower()
+            if query not in hay:
+                continue
+        kept.append(row)
+    return kept
 
 
 def _recent_receipt_rows(rows: Any, limit: int) -> list[Row]:
@@ -1764,8 +1846,17 @@ def _tasks(snapshot: Snapshot) -> View:
 
 def _receipts(snapshot: Snapshot) -> View:
     receipts = _section(snapshot, "receipts")
-    rows = _receipt_rows(receipts.get("rows"))
     raw_rows = [row for row in (receipts.get("rows") or []) if isinstance(row, Mapping)]
+    # #9（0.7.8）：筛选状态来自 controller 注入的 receipts["filter"]（本机视图状态，不写配置）。
+    # 筛选全部在**本机**做：对已取到的行过滤，不触发任何云端/CLI 请求。
+    filters = receipts.get("filter") if isinstance(receipts.get("filter"), Mapping) else {}
+    time_filter = str(filters.get("time") or "7d")
+    state_filter = str(filters.get("state") or "all")
+    check_filter = str(filters.get("check") or "all")
+    model_filter = str(filters.get("model") or "all")
+    query = str(filters.get("q") or "").strip()
+    filtered_rows = _filter_receipts(raw_rows, filters)
+    rows = _receipt_rows(filtered_rows, with_model=True)
     # 审计 P2-4（2026-12-13）：``enabled`` 必须等于"真能做"，做不了就置灰 + 说原因。
     # 「校验选中收据」没有选中行时点下去只能是空操作，所以把选中态也纳入启用条件
     # （选中态由 controller 注入本 section 的 ``selected``，与 Token Plan 的
@@ -1782,6 +1873,15 @@ def _receipts(snapshot: Snapshot) -> View:
     no_local = sum(1 for row in raw_rows if str(row.get("local_check") or "") == "no_local")
     local_only = sum(1 for row in raw_rows
                      if str(row.get("local_check") or "") == "local_only")
+    # 汇总只统计**当前筛选结果**（设计 09：共 48 条 · 符合 12 条 · 本机校验：一致 10 · 不一致 0 · 未校验 2）
+    shown_match = sum(1 for row in filtered_rows
+                      if str(row.get("local_check") or "") == "match")
+    shown_mismatch = sum(1 for row in filtered_rows
+                         if str(row.get("local_check") or "") == "mismatch")
+    shown_unchecked = len(filtered_rows) - shown_match - shown_mismatch
+    summary = ("共 " + str(len(raw_rows)) + " 条 · 符合 " + str(len(filtered_rows)) + " 条"
+               + " · 本机校验：一致 " + str(shown_match) + " · 不一致 " + str(shown_mismatch)
+               + " · 未校验 " + str(shown_unchecked))
     if not raw_rows:
         verify_meta = "没有收据可校验"
     elif local_only == len(raw_rows):
@@ -1795,25 +1895,59 @@ def _receipts(snapshot: Snapshot) -> View:
     # F39（2026-11-24 真机）：datasource 在「没有行」时把 note 也写成「还没有收据」，
     # 而空表本身已经印了一次 —— 同一句话在一页里出现两遍。空表时这条 note 与空态重复，丢掉。
     _empty = _empty_text(snapshot, "receipts", "还没有收据")
+    if raw_rows and not filtered_rows:
+        _empty = "没有符合筛选的收据 → 换个时间范围试试 / 清空筛选"      # 设计 09 空态
     _note = str(receipts.get("note") or "")
     if not rows and _note.strip() == _empty.strip():
         _note = ""
+    # 模型筛选的可选项来自当前行（本机取 distinct，不额外请求）
+    models = sorted({str(row.get("model") or "") for row in raw_rows
+                     if str(row.get("model") or "")})
+    model_options = (("all", "全部"),) + tuple((name, name) for name in models)
+    cache = receipts.get("cache") if isinstance(receipts.get("cache"), Mapping) else {}
+    if cache:
+        if bool(cache.get("cached")):
+            cache_text = ("数据来自 " + str(cache.get("fetched_at") or "上次")
+                          + " 缓存 · " + str(cache.get("ttl_s") or 60) + " 秒后过期")
+        else:
+            cache_text = "刚刚更新（" + str(cache.get("fetched_at") or "--:--")
+            cache_text += "）· 缓存 " + str(cache.get("ttl_s") or 60) + " 秒"
+    else:
+        cache_text = ""
     return View(
         key="receipts", title="收据",
         subtitle="每张收据都有平台签名，本机可以独立核对；对不上就是有问题",
-        cards=(Card("收据总数", _count(snapshot, "receipts", str(len(rows)) + " 张"),
+        cards=(Card("收据总数", _count(snapshot, "receipts", str(len(filtered_rows)) + " 张"),
                     "来源：" + _origin_text(receipts.get("origin")), "default"),
                Card("本机已验证", _count(snapshot, "receipts", str(verified) + " 张"),
                     verify_meta, "mint" if verified else "muted")),
-        table=Table(("收据号", "时间", "Tokens", "状态", "本机校验"), tuple(rows),
+        filters=(Filter("receipts_time", "时间", options=(
+                     ("7d", "近 7 天"), ("today", "今天"), ("30d", "近 30 天"), ("all", "全部")),
+                     value=time_filter, action="receipts.filter"),
+                 Filter("receipts_state", "状态", options=(
+                     ("all", "全部"), ("settled", "已结算"), ("rejected", "已拒绝"),
+                     ("expired", "已过期")), value=state_filter, action="receipts.filter"),
+                 Filter("receipts_check", "本机校验", options=(
+                     ("all", "全部"), ("match", "一致"), ("mismatch", "不一致"),
+                     ("unverified", "未校验")), value=check_filter, action="receipts.filter"),
+                 Filter("receipts_model", "模型", options=model_options, value=model_filter,
+                        action="receipts.filter"),
+                 Filter("receipts_q", "搜索", kind="text", value=query,
+                        action="receipts.filter", hint="收据号 / 模型，回车生效")),
+        table=Table(("收据号", "时间", "模型", "Tokens", "状态", "本机校验"), tuple(rows),
                     note=_note, empty=_empty,
-                    narrow_hide=("时间", "Tokens"),
+                    narrow_hide=("时间", "模型", "Tokens"),
                     narrow_headers=(("本机校验", "校验"),), title="收据明细"),
         actions=(Action("receipts.verify", "校验选中收据",
-                        enabled=not verify_reason, reason=verify_reason),),
+                        enabled=not verify_reason, reason=verify_reason),
+                 Action("receipts.refresh", "刷新（强制重拉）")),
         unavailable=_missing(snapshot, ("receipts",)),
-        notes=("状态列是云端受理结果（accepted/rejected/expired）；「本机校验」列才是本机比对结论。",
-               "哈希与 seq 可以原样复制给对方核对；颜色只用来弱化，不承载信息。"),
+        notes=tuple(filter(None, (
+            summary,
+            cache_text,
+            "状态列是云端受理结果（accepted/rejected/expired）；「本机校验」列才是本机比对结论。",
+            "哈希与 seq 可以原样复制给对方核对；颜色只用来弱化，不承载信息。",
+        ))),
     )
 
 

@@ -934,10 +934,10 @@ def _receipts_text(tmp_path, rows):
 def test_receipt_states_are_shown_verbatim_plus_chinese(tmp_path):
     text = _receipts_text(tmp_path, [
         {"receipt_id": "r1", "state": "accepted", "state_text": "已受理", "tokens": 10,
-         "created_at": "2026-11-01T00:00:00Z", "local_check": "no_local"},
+         "created_at": "2026-12-18T00:00:00Z", "local_check": "no_local"},
         {"receipt_id": "r2", "state": "expired", "state_text": "已过期", "rejected_code": 40001,
          "reject_reason": "receipt_window_exceeded", "tokens": None,
-         "created_at": "2026-11-01T00:01:00Z", "local_check": "no_local"},
+         "created_at": "2026-12-18T00:01:00Z", "local_check": "no_local"},
     ])
     assert "✓ 已受理" in text                     # accepted 不许再被翻成「已验证」
     assert "已过期（40001 请求不合法；receipt_window_exceeded）" in text
@@ -948,7 +948,7 @@ def test_unknown_reject_code_is_named_as_unknown(tmp_path):
     text = _receipts_text(tmp_path, [
         {"receipt_id": "r3", "state": "rejected", "state_text": "已拒绝",
          "rejected_code": 99999, "reject_reason": None, "tokens": None,
-         "created_at": "2026-11-01T00:02:00Z", "local_check": "no_local"},
+         "created_at": "2026-12-18T00:02:00Z", "local_check": "no_local"},
     ])
     assert "99999 未知拒绝码" in text              # 没登记的码如实说未知，不编解释
 
@@ -956,11 +956,11 @@ def test_unknown_reject_code_is_named_as_unknown(tmp_path):
 def test_receipt_view_counts_only_locally_matched_as_verified(tmp_path):
     text = _receipts_text(tmp_path, [
         {"receipt_id": "r1", "state": "accepted", "state_text": "已受理", "tokens": 10,
-         "created_at": "2026-11-01T00:00:00Z", "local_check": "match"},
+         "created_at": "2026-12-18T00:00:00Z", "local_check": "match"},
         {"receipt_id": "r2", "state": "accepted", "state_text": "已受理", "tokens": 20,
-         "created_at": "2026-11-01T00:01:00Z", "local_check": "mismatch"},
+         "created_at": "2026-12-18T00:01:00Z", "local_check": "mismatch"},
         {"receipt_id": "r3", "state": "accepted", "state_text": "已受理", "tokens": 30,
-         "created_at": "2026-11-01T00:02:00Z", "local_check": "no_local"},
+         "created_at": "2026-12-18T00:02:00Z", "local_check": "no_local"},
     ])
     assert "[本机已验证] 1 张" in text
     assert "不一致 1 张" in text and "本机无副本 1 张" in text

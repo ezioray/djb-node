@@ -467,6 +467,10 @@ class LocalDataSource:
         # 机器画像 TTL 缓存：硬件型号不会在 60 s 内变，而 Windows 上每次采集是
         # 3 次 powershell.exe（真机 200-500 ms/次，且从 windowed 进程起会弹黑框）
         self._profile_cache: tuple[Any, float] = (None, 0.0)
+        # #9（0.7.8）：收据页 60 s 本机缓存（云端 list_receipts 分页 + 本机解密 200 条，
+        # 每轮刷新都重跑太贵）。受 client.snapshot_cache 开关控制；「刷新（强制重拉）」
+        # 调 invalidate_receipts_cache() 清掉后真重拉。
+        self._receipts_cache: dict[str, Any] | None = None
         self._gpu_cache: Any = None
         self._facts = facts
         self._bench = bench
@@ -992,7 +996,32 @@ class LocalDataSource:
         return {"rows": pages["rows"], "origin": "cloud", "note": note,
                 "next_cursor": pages["next_cursor"]}
 
+    #: 收据页本机缓存 TTL（秒）：60 s 内重复刷新不再打云端（CHG-20261219-02 §17.5 / #9）
+    RECEIPTS_CACHE_TTL_S = 60
+
+    def invalidate_receipts_cache(self) -> None:
+        """「刷新（强制重拉）」：清掉收据 60 s 缓存，下一次取数真的重新请求云端。"""
+        self._receipts_cache = None
+
+    def _receipts_cache_enabled(self) -> bool:
+        """跟 ``client.snapshot_cache`` 同一开关：关掉 → 每次刷新都实时取数（旧行为）。"""
+        try:
+            from . import client_flags
+            return bool(client_flags.enabled(client_flags.CACHE_FLAG))
+        except Exception:
+            return False
+
     def _receipts(self) -> Mapping[str, Any]:
+        cached = getattr(self, "_receipts_cache", None)
+        cache_on = self._receipts_cache_enabled()
+        if cache_on and cached is not None:
+            age = float(self._clock()) - float(cached.get("at") or 0.0)
+            if 0 <= age < self.RECEIPTS_CACHE_TTL_S:
+                payload = dict(cached.get("payload") or {})
+                payload["cache"] = {"fetched_at": cached.get("fetched_at") or "",
+                                    "age_s": int(age),
+                                    "ttl_s": self.RECEIPTS_CACHE_TTL_S, "cached": True}
+                return payload
         rows: list[dict[str, Any]] = []
         origin = "local"
         note = ""
@@ -1036,7 +1065,15 @@ class LocalDataSource:
         if local_note and not rows:
             # 「还没有收据」+「本机库没初始化」不是两件事，别读成两条警告
             note = local_note if note == "还没有收据" else "；".join((note, local_note))
-        return {"rows": rows, "origin": origin, "note": note, "next_cursor": next_cursor}
+        payload = {"rows": rows, "origin": origin, "note": note, "next_cursor": next_cursor}
+        fetched_at = time.strftime("%H:%M", time.localtime(float(self._clock())))
+        payload["cache"] = {"fetched_at": fetched_at, "age_s": 0,
+                            "ttl_s": self.RECEIPTS_CACHE_TTL_S, "cached": False}
+        if cache_on:
+            self._receipts_cache = {
+                "at": float(self._clock()), "fetched_at": fetched_at,
+                "payload": {key: value for key, value in payload.items() if key != "cache"}}
+        return payload
 
     def _local_receipts(self) -> tuple[list[dict[str, Any]], str, bool]:
         """本机密封收据（解密后的明文行）；返回 ``(rows, 提示, 是否可读)``。"""

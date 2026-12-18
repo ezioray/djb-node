@@ -309,6 +309,9 @@ class DesktopController:
     save_path: Callable[[str], str | None] | None = None
     selected: dict[str, str] = field(default_factory=dict)
     log_level: str = "all"
+    #: #9（0.7.8）：收据页筛选（时间默认近 7 天）——**本机视图状态**，不写配置、不发请求。
+    receipt_filters: dict[str, str] = field(default_factory=lambda: {
+        "time": "7d", "state": "all", "check": "all", "model": "all", "q": ""})
     #: RC15-039 #4：自动刷新开关（**本机界面状态**，不是服务端配置）。默认开；
     #: GUI 侧负责按 10s/60s 落一次刷新，并把偏好存进 desktop-prefs.json。
     auto_refresh: bool = True
@@ -429,6 +432,12 @@ class DesktopController:
             merged_models = dict(models) if isinstance(models, Mapping) else {}
             merged_models["probe_progress"] = dict(self.probe_progress)
             sections["models"] = merged_models
+        # #9（0.7.8）：收据页筛选状态由本层注入（视图只读；过滤在视图里本机做）
+        receipts = sections.get("receipts")
+        if isinstance(receipts, Mapping):
+            merged_receipts = dict(receipts)
+            merged_receipts["filter"] = dict(self.receipt_filters or {})
+            sections["receipts"] = merged_receipts
         # RC14 B：账户页的「重新运行首次引导」入口由**开关**决定（默认关 → 按钮隐藏）
         onboarding_meta = {"enabled": self.onboarding_enabled(),
                            "visible": self.onboarding_visible(),
@@ -2898,6 +2907,52 @@ class DesktopController:
                                 effect="access")
         return ActionResult("自动刷新已打开：页面可见时每 10 秒、最小化或空闲 60 秒"
                             "自动取一次本机数据", effect="access")
+
+    #: #9（0.7.8）：收据筛选的白名单（未知值明确拒绝，不静默退回「全部」）
+    RECEIPT_TIME_OPTIONS = ("today", "7d", "30d", "all")
+    RECEIPT_STATE_OPTIONS = ("all", "settled", "rejected", "expired")
+    RECEIPT_CHECK_OPTIONS = ("all", "match", "mismatch", "unverified")
+
+    def _act_receipts_filter(self, *, confirm=None) -> ActionResult:
+        """收据页筛选（``Filter`` 选中/搜索回车即生效）：**全部本机过滤**，不发请求。
+
+        筛选值只存本机视图状态（``receipt_filters``），不是配置草稿——用完即 pop。
+        """
+        current = dict(self.receipt_filters or {"time": "7d", "state": "all",
+                                                "check": "all", "model": "all", "q": ""})
+        for name in ("time", "state", "check", "model", "q"):
+            draft_key = "receipts_" + name
+            if draft_key in self.drafts:
+                current[name] = str(self.drafts.pop(draft_key) or "").strip()
+        if current.get("time") not in self.RECEIPT_TIME_OPTIONS:
+            return ActionResult("筛选没生效：不认识的时间范围「" + str(current.get("time")) + "」",
+                                ok=False)
+        if current.get("state") not in self.RECEIPT_STATE_OPTIONS:
+            return ActionResult("筛选没生效：不认识的状态「" + str(current.get("state")) + "」",
+                                ok=False)
+        if current.get("check") not in self.RECEIPT_CHECK_OPTIONS:
+            return ActionResult("筛选没生效：不认识的校验结论「" + str(current.get("check")) + "」",
+                                ok=False)
+        self.receipt_filters = {"time": current["time"], "state": current["state"],
+                                "check": current["check"],
+                                "model": str(current.get("model") or "all"),
+                                "q": str(current.get("q") or "")}
+        view = self.current()
+        rows = len(view.table.rows) if view.table is not None else 0
+        return ActionResult("筛选已生效：本页 " + str(rows) + " 条收据（本机过滤，未重新请求）",
+                            effect="filter")
+
+    def _act_receipts_refresh(self, *, confirm=None) -> ActionResult:
+        """「刷新（强制重拉）」：清掉收据 60 s 本机缓存 → 真重新请求云端 + 重读本机解密。"""
+        invalidate = getattr(self.source, "invalidate_receipts_cache", None)
+        if callable(invalidate):
+            try:
+                invalidate()
+            except Exception:                      # pragma: no cover - 数据源不实现也无妨
+                pass
+        if self.request_refresh(("receipts",)):
+            return ActionResult("正在刷新收据（强制重拉：清掉 60 秒缓存）…", effect="refresh")
+        return ActionResult("已刷新收据（强制重拉）。", effect="refresh")
 
     def _act_logs_filter(self, *, confirm=None) -> ActionResult:
         """日志级别筛选（``Filter`` 选中即生效）：只改本页显示，**不碰日志文件**。

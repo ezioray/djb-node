@@ -337,10 +337,10 @@ def test_receipt_view_shows_cloud_state_and_local_check_separately():
     """真数据口径：云端 accepted/rejected/expired 原样说，本机有没有副本另说。"""
     cloud = FakeCloud(receipts={"items": [
         {"receipt_id": "r-1", "state": "accepted", "state_text": "已受理",
-         "created_at": "2026-11-01T10:00:00Z", "tokens": 40, "local_check": "no_local"},
+         "created_at": "2026-12-18T10:00:00Z", "tokens": 40, "local_check": "no_local"},
         {"receipt_id": "r-2", "state": "rejected", "state_text": "已拒绝",
          "rejected_code": 46001, "reject_reason": "provider_signature_mismatch",
-         "created_at": "2026-11-01T10:01:00Z", "tokens": None, "local_check": "no_local"},
+         "created_at": "2026-12-18T10:01:00Z", "tokens": None, "local_check": "no_local"},
     ], "next_cursor": None, "truncated": False})
     text = text_of("receipts", make_source(cloud))
     assert "✓ 已受理" in text
@@ -528,7 +528,7 @@ def test_local_copy_is_actually_compared_not_assumed_missing(tmp_path):
     _seed_local_receipt(tmp_path, "r1", "t1", signature_hex="a" * 64)
     cloud = FakeCloud(receipts={"items": [
         {"receipt_id": "r1", "task_id": "t1", "state": "accepted", "hash": "bbbbbbbb…",
-         "tokens": 1500, "revenue_minor": 1_250_000, "created_at": "2026-11-01T10:00:00Z"}],
+         "tokens": 1500, "revenue_minor": 1_250_000, "created_at": "2026-12-18T10:00:00Z"}],
         "next_cursor": None, "truncated": False})
     rows = LocalDataSource(home=tmp_path, cloud=cloud).snapshot().get("receipts")["rows"]
     assert rows[0]["local_check"] == "mismatch"

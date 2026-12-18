@@ -3731,7 +3731,10 @@ class DesktopApp:
                 self._cancel_auto_refresh()          # 关掉 = 一个定时器都不留
 
     def _render_filter(self, item: Any) -> None:
-        """下拉筛选：一条标签 + 只读 Combobox（键盘可达：Tab 到、↑↓ 选、回车生效）。"""
+        """下拉筛选：一条标签 + 只读 Combobox（键盘可达：Tab 到、↑↓ 选、回车生效）。
+
+        0.7.8（#9）：``kind="text"`` 的筛选项画成输入框（搜索框），回车生效。
+        """
         tk, ttk, kit = self._tk, self._ttk, self._kit
         base = dual.color("bg")
         bar = tk.Frame(self._body, background=base, bd=0, highlightthickness=0)
@@ -3739,6 +3742,22 @@ class DesktopApp:
         tk.Label(bar, text=item.label, font=self._fonts.sans(kit.px("small")),
                  foreground=dual.color("muted_text"), background=base).pack(
                      side="left", padx=(2, 8))
+        if str(getattr(item, "kind", "select") or "select") == "text":
+            entry = tk.Entry(bar, width=22, font=self._fonts.sans(kit.px("small")))
+            entry.insert(0, str(item.value or ""))
+            entry.pack(side="left")
+            entry.bind("<Return>",
+                       lambda _event, target=item, widget=entry: self._on_filter_text(target, widget))
+            if item.hint:
+                tk.Label(bar, text=item.hint, font=self._fonts.sans(kit.px("micro")),
+                         foreground=dual.color("muted_text"), background=base).pack(
+                             side="left", padx=(10, 0))
+            try:
+                self._filter_widgets.append(entry)
+            except AttributeError:                 # pragma: no cover - 还没渲染过
+                self._filter_widgets = [entry]
+            self._a11y_name(entry, item.label + "筛选")
+            return
         values = [text for _value, text in item.options]
         box = ttk.Combobox(bar, state="readonly", values=values, width=16, takefocus=True,
                            font=self._fonts.sans(kit.px("small")))
@@ -3763,6 +3782,15 @@ class DesktopApp:
         if index < 0 or index >= len(item.options):
             return
         value = item.options[index][0]
+        self._controller.set_draft(item.key, value)
+        self._on_action(item.action or ("filter." + item.key))
+
+    def _on_filter_text(self, item: Any, widget: Any) -> None:
+        """搜索框（``Filter(kind="text")``）：回车把输入值交给动作层。"""
+        try:
+            value = str(widget.get() or "").strip()
+        except Exception:                          # pragma: no cover - 控件已销毁
+            return
         self._controller.set_draft(item.key, value)
         self._on_action(item.action or ("filter." + item.key))
 
