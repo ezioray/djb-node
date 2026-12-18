@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -452,6 +453,11 @@ class LocalDataSource:
             cloud_factory = NodeCloudClient.from_home
         self._cloud_factory = cloud_factory
         self._cloud_probed = False
+        # D-2（CHG-20261219-02）：云客户端与「建成时用的凭据指纹」绑定。auth --recover /
+        # 重新绑定会换 client_key，旧实现把 self._cloud 固化 → 继续拿旧 key 调
+        # /node/binding/device 401（重启客户端才恢复）。注入的 cloud 不参与重建。
+        self._cloud_injected = cloud is not None
+        self._cloud_key = ""
         self._offline_reason = ""          # 本轮刷新已确认的「连不上」原因（跨域复用）
         self._which = which
         # 本轮快照内的 status 记忆化（见 status()）；快照外恒为 None
@@ -726,22 +732,53 @@ class LocalDataSource:
         self._profile_cache = (data, now)
         return data
 
+    def _credential_fingerprint(self) -> str:
+        """当前本机节点凭据（client_key）的指纹：只用于判断「要不要重建云端客户端」。
+
+        D-2（CHG-20261219-02）：``auth --recover`` / 重新绑定后 client_key 会变。这里只
+        读本机凭据文件（不发请求），返回 sha256 前 16 位——不把明文 key 再存一份。
+        没有凭据（首启未注册 / 已登出）返回空串 → 不参与重建判断。
+        """
+        try:
+            from ..config import Paths
+            from ..secure import CredentialStore
+            key = CredentialStore(Paths(str(self._home))).client_key() or ""
+        except Exception:
+            return ""
+        if not key:
+            return ""
+        return hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
+
     def _ensure_cloud(self) -> Any | None:
         """按本机凭据惰性装配云端客户端；同一轮刷新只尝试一次。
 
         首启时 daemon 刚被拉起、注册还没完成 → ``client_key`` 尚未落盘 → 首次装配
         必然拿不到客户端。等 daemon 注册完成后再点「刷新」，本方法会重新读凭据并接上，
         **不需要重启窗口**（旧实现把 None 固化在对象里，只能重启）。
+
+        D-2（2026-12-19）：已装好的客户端若发现本机 client_key 变了（``auth --recover`` /
+        重新绑定）→ 旧客户端作废、当场按新凭据重建；重建失败就如实给 None（下一轮再试），
+        绝不把旧 key 客户端留给调用方（旧行为：401 直到重启客户端）。
         """
         if self._cloud is not None:
-            return self._cloud
+            if self._cloud_injected:
+                return self._cloud
+            current = self._credential_fingerprint()
+            if not current or current == self._cloud_key:
+                return self._cloud
+            # 凭据已变更：清掉旧客户端，下面同一轮里按新凭据重建
+            self._cloud = None
+            self._cloud_key = ""
+            self._cloud_probed = False
         if self._cloud_probed or self._cloud_factory is None:
             return None
         self._cloud_probed = True
+        fingerprint = self._credential_fingerprint()
         try:
             self._cloud = self._cloud_factory(str(self._home))
         except Exception:                  # 凭据 / 配置坏了也不该让窗口打不开
             self._cloud = None
+        self._cloud_key = fingerprint if self._cloud is not None else ""
         return self._cloud
 
     @property
