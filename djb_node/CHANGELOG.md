@@ -6,6 +6,41 @@
 > `VERSION.txt` 是**构建期生成**的（built_at / commit / platform），由 `ops/release/build/*` 写入包内，
 > 仓库里不手写 —— 手写一份静态文件会被误读成构建时间。
 
+## 0.7.8 · 2026-12-19
+
+**客户端 UX 第二轮（CHG-20261219-02 §17 v2 / §18 v3 · E3 + E4）**。无协议契约变更（根
+`spec/openapi.yaml` 1.23.0 不变）；接口只加不改、无新依赖、无新页面路由。
+
+- **#1 启动/入口**：`client.startup_skeleton`、`client.snapshot_cache` 默认 **True**（expire
+  2027-03-31）；`client.pricing_sync.enabled`、`client.tray.control.enabled` 默认 True
+  （expire 2027-06-30）——三字段（owner / expire_at / rollback_rule）全保留。打包改单
+  exe：`TokenBank.exe` + `_internal\`（onedir；无参数=GUI、`--cli …`=CLI、
+  `-m djb_node …` / `-m djb_node.daemon` 兼容分发）；`ci/pkgbuild.py` windows-assets 的
+  `start-windows.bat` 与 `tools/win_smoke.py`（新增 `--mode cli`）同步。
+- **#4 Token Plan 向导 v2**：顶部步骤 tab（①…⑤）、每屏一行标题、「密钥」行内 4 态测试
+  联通性、第 4 步模型清单一屏（每行 [设置三价] 弹窗，不再整表明细）。
+- **#5 贡献显示页（第 6 屏）**：7 态状态机（上报中/正在共享/已暂停/已停止/已到期/门控中/
+  离线，每态一句人话 + 一个下一步）；4 卡（共享状态 / 今日 Tokens / 今日收益 / 共享模型）
+  + 实时调用清单（本机 receipts 近 20 条倒序，3 秒本地 tick）；暂停/恢复复用 `_control`，
+  持续共享复用 `_set_auto_report`，停止 = 关自动续期 + 暂停接单（诚实文案：已上报报价到期
+  由云端自动撤下，契约无立即撤回接口）；确认弹窗只有一个；费率写
+  `facts.service_fee_percent`（15%）。
+- **#6 Token Plan 向导**同 #4 改动面（第 3 步模型清单一屏、不再整表）。
+- **#8 探针**：点「立即探测」后按钮 200 ms 内变「◌ 探测中… N / M」+ 进度条 + 行内「探测
+  中…」；`http_503/502/504` 归一为「上游 503（对方服务暂时不可用，稍后重试）」+ 行内重试。
+- **#9 收据**：五个本机筛选（时间 / 状态 / 本机校验 / 模型 / 搜索）+ 60 秒缓存（TTL 内
+  不重复打云端 `list_receipts`）+「刷新」强制重拉 + 缓存时间标注。
+- **#10 接单**：「点即切」三档卡（点击即切换，不再先选后点）；顶部状态行；开关被关/过期
+  时给说明块 + 去网页端而不是灰按钮。
+- **#13 Agent 接入**：A2 提示词回流（38 行提示词卡 + 一键复制 + 三条边界 + 五字段说明）。
+- **E4 / D-2**：`_ensure_cloud()` 在 `client_key` 变更后重建云端客户端（`auth --recover`
+  不再 401 到重启）。
+- **#2/#3 绑定码统一 v2**：一律叫「绑定码」（8 位 `XXXX-XXXX` 显示）+ 剩余时间 / 退避 /
+  成功前不失效。
+- **测试**：新增 `tests/test_client_078_{tokenplan_steps,contrib,d2,agent_a2}_20261219.py`；
+  `test_desktop_click_smoke.py` 动作键 78 / Action 72；`test_client_074_20261215.py` 版本
+  断言 → 0.7.8。
+
 ## 0.7.7 · 2026-12-18
 
 **正常用户绑定闭环修复（CHG-20261218-02 / RM-090 D1·D4）**。无协议契约变更（根
