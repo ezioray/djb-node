@@ -2327,16 +2327,43 @@ class DesktopController:
                                 effect="refresh")
         return ActionResult(self.message, effect="refresh")
 
+    def _act_yield_tier(self, *, confirm=None) -> ActionResult:
+        """#10（0.7.8）：点档位卡即切——读**被点的那一档**（表格选中行），确认 → 写 → 回读。
+
+        和 ``yield.apply_mode`` 的差别只在入口：旧入口要「先选行、再点全局按钮」两步，
+        卡片上点哪一档就是哪一档（单片确认框「切到 全速？」）；写入/回读/回滚同一段实现。
+        """
+        label = str(self.selected.get("yield") or "").strip()
+        if not label:
+            return ActionResult("先点一下要切的档位（全速 / 均衡 / 省心），再确认。", ok=False)
+        return self._switch_yield_preset(label, confirm)
+
+    def _act_yield_refresh(self, *, confirm=None) -> ActionResult:
+        """「刷新状态」：重拉 status + yield（重连 daemon；失败保留上一次结果）。"""
+        if self.request_refresh(("status", "yield")):
+            return ActionResult("正在刷新接单状态…", effect="refresh")
+        return ActionResult("已刷新接单状态。", effect="refresh")
+
+    def _act_yield_control_console(self, *, confirm=None) -> ActionResult:
+        """开关关/过期的「去网页端打开控制开关 ↗」：只打开网页端，不改本机任何状态。"""
+        return ActionResult("网页端：" + facts.WEB_CONSOLE_URL, effect="open_url",
+                            payload=facts.WEB_CONSOLE_URL)
+
     def _act_yield_apply_mode(self, *, confirm=None) -> ActionResult:
         """RC15-039 #17：切档 = 二次确认 → 写本机配置 → **回读 daemon** → 不一致就写回原档。
 
         口径（owner 2026-11-16 D-1）：档位只有全速/均衡/省心；``paused`` 是状态不是档位；
-        回读不一致 = 失败（要出声），并回到原档。
+        回读不一致 = 失败（要出声），并回到原档。0.7.8 起界面走 ``yield.tier``（#10），
+        这条旧入口保留给旧脚本/旧测试。
         """
         label = str(self.selected.get("yield") or "").strip()
         if not label:
             return ActionResult("先在表格里选中一档（全速 / 均衡 / 省心），再点「切到选中的档位」。",
                                 ok=False)
+        return self._switch_yield_preset(label, confirm)
+
+    def _switch_yield_preset(self, label: str, confirm: Callable[[str], bool] | None) -> ActionResult:
+        """切档的共用实现（``yield.tier`` / ``yield.apply_mode`` 同一段）：确认 → 写 → 回读。"""
         preset = YIELD_PRESET_BY_LABEL.get(label)
         if preset is None:
             return ActionResult("选中的行不是档位（" + label + "）；档位未改动。", ok=False)

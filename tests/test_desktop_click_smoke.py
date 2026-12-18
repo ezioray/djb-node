@@ -36,10 +36,10 @@ pytest.importorskip("tkinter")
 
 #: 审计口径的 ``Action(...)`` 调用点唯一 key（DEV-HO-20261201-01 附录 A.6 / raw/10）。
 #: 0.7.1 = 0.6.9 的 44 个 + 0.7.0 token plan 五步向导的 11 个（confirm/step/auto_report 等）。
-EXPECTED_ACTION_CALL_KEYS = 58
+EXPECTED_ACTION_CALL_KEYS = 60
 #: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 62 个。
 #: 0.7.8：+1 ``agent.copy_prompt``（A2 提示词回流，CR-20261208）；+1 ``receipts.refresh``（#9）。
-EXPECTED_TOTAL_KEYS = 64
+EXPECTED_TOTAL_KEYS = 66
 
 #: 有 controller handler、但 views 里**没有动作入口**的键（审计 2026-12-13 P3）。
 #: 选择「登记 + 说明」而不是删除：前三条都是**旧入口键**，删掉会让既有自动化与回归用例
@@ -62,6 +62,9 @@ _HANDLERS_WITHOUT_ACTION_ENTRY = {
     "token_plan.step":
         "v2 向导的步骤入口是 token_plan.step_1..step_5；这条是旧脚本的「按 key 传步骤」入口，"
         "点界面走不到",
+    "yield.apply_mode":
+        "0.7.8 / #10 起档位是三张「点即切」的卡（yield.tier）；旧两步入口保留 handler 让旧脚本"
+        "与 test_desktop_views 的 yield.apply_mode 用例继续能驱动，点界面走不到",
 }
 
 #: demo 快照 + onboarding_panel + update 变体都覆盖不到的键（账户绑定/恢复/引导入口）。

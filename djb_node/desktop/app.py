@@ -3931,6 +3931,7 @@ class DesktopApp:
             tree.tag_configure("tone-" + name, foreground=color)
         self._row_notes = {}
         self._row_cells = {}
+        self._row_objects = {}                   # iid → Row（#10/#4：选中行的行内动作）
         used_iids: set[str] = set()
         for row in table.rows:
             tags = ["tone-" + (row.tone or "default")]
@@ -3944,6 +3945,7 @@ class DesktopApp:
                 values = row.narrow              # 窄窗用紧凑文案，详情抽屉仍看完整字段
             tree.insert("", "end", iid=iid or None, values=values, tags=tuple(tags))
             self._row_cells[iid or str(len(self._row_cells))] = row.cells
+            self._row_objects[iid or str(len(self._row_objects))] = row
             if row.note:
                 self._row_notes[iid] = row.note
         tree.pack(fill="both", expand=True)
@@ -3993,6 +3995,9 @@ class DesktopApp:
                                       ("<Double-1>", self._on_double_click),
                                       ("<space>", lambda _e: self._activate_row())):
                 tree.bind(sequence, handler)
+            if getattr(table, "click_activate", False):
+                # #10（0.7.8）：档位卡「点即切」——单击一行就派发 activate（先弹确认）
+                tree.bind("<ButtonRelease-1>", self._on_click_activate)
             # R2.4 C3：右键 = 行菜单（复制这一行 / 复制这一格 / 详情）。Linux 用 Button-3，
             # macOS 触控板/鼠标右键在 Tk 里是 Button-2 或 Control-Button-1，三个都绑。
             for sequence in ("<Button-3>", "<Button-2>", "<Control-Button-1>"):
@@ -4139,6 +4144,15 @@ class DesktopApp:
                                     foreground=dual.color("amber_text"), background=surface,
                                     anchor="w", justify="left",
                                     wraplength=self._wrap_hint())).pack(anchor="w", padx=10, pady=(4, 6))
+        # #10/#4（0.7.8）：行内动作（Row.actions）画在详情里——Tk Treeview 的单元格放不了
+        # 按钮，选中哪一行就在它下面出现那一行的动作（档位卡「切到全速」/ 模型行「设置三价」）。
+        row_obj = (getattr(self, "_row_objects", {}) or {}).get(str(selection[0]))
+        row_actions = tuple(getattr(row_obj, "actions", ()) or ())
+        if row_actions:
+            bar = tk.Frame(detail, background=surface)
+            bar.pack(fill="x", padx=10, pady=(4, 6))
+            for action in row_actions:
+                self._render_action(bar, action, ground=surface)
 
     def _sync_price_inputs_to_selection(self) -> None:
         """把 token_plan 三价输入框同步到当前选中行（切行时调用，不重画整页）。"""
@@ -4430,6 +4444,30 @@ class DesktopApp:
             except Exception:                          # pragma: no cover
                 pass
         return "break"
+
+    def _on_click_activate(self, event: Any = None) -> None:
+        """#10（``Table.click_activate``）：单击档位卡那一行 → 选中 + 派发 activate。
+
+        只给「整行就是一个可执行选择」的表（让路页三档卡）开；收据/日志这类默认 False，
+        单击仍然只是选中看详情（0.7.7 行为）。
+        """
+        table = getattr(self, "_table", None)
+        tree = getattr(self, "_tree", None)
+        action = str(getattr(table, "activate", "") or "")
+        if tree is None or not action:
+            return
+        try:
+            row = str(tree.identify_row(getattr(event, "y", 0)) or "")
+        except Exception:                            # pragma: no cover - 控件已销毁
+            row = ""
+        if not row:
+            return
+        try:
+            tree.selection_set(row)
+        except Exception:                            # pragma: no cover - 行已重建
+            pass
+        self._on_row_select()
+        self._on_action(action)
 
     def _on_double_click(self, event: Any = None) -> None:
         row = ""

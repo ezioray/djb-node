@@ -213,6 +213,9 @@ class Row:
     tone: str = "default"
     #: 窄窗下的紧凑单元格（同长度、更短文案）；详情抽屉仍用完整 ``cells``
     narrow: tuple[str, ...] = ()
+    #: #10/#4（0.7.8 加性）：**这一行自己的动作**（如档位卡「切到全速」、模型行「设置三价」）。
+    #: 渲染层在选中该行时把它们画在详情下面（Tk Treeview 单元格里放不了按钮）。
+    actions: tuple["Action", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,6 +235,9 @@ class Table:
     #: 只给「行本身就是一个可执行选择」的表用（让路页的三档就是）；收据/日志这类
     #: 行不是动作，保持默认空，回车仍然只是打开详情。
     activate: str = ""
+    #: #10（0.7.8 加性）：单击一行**立刻**派发 ``activate``（档位卡「点即切」）；默认 False =
+    #: 0.7.7 行为（单击只选中、Enter/双击才 activate）。
+    click_activate: bool = False
 
 
 @dataclass(frozen=True)
@@ -3186,6 +3192,35 @@ def _yield_state_tone(state: str) -> str:
     return "muted"
 
 
+#: #10（0.7.8）三档卡片的说明（设计 10）。数字只写本版真实存在的（facts.PRESET_CONCURRENCY
+#: + DEFAULT_PRESET）：设计稿的「2.0× 收益 / 约 60% 占用」本版 daemon 不做，不写（RC15-039
+#: 复核 M7 的教训：说明列许诺没实现的东西会和页脚「本版只记录档位偏好」自相矛盾）。
+YIELD_TIER_DESC: dict[str, str] = {
+    "full": "不限制 · 优先多用本机；并发上限 " + str(facts.PRESET_CONCURRENCY["全力以赴"]),
+    "balanced": "推荐 · 适中占用；并发上限 " + str(facts.PRESET_CONCURRENCY["均衡"]),
+    "saver": "低占用 · 少打扰；并发上限 " + str(facts.PRESET_CONCURRENCY["省心"]) + "（默认）",
+}
+
+#: #10：开关关/过期时的说明块（设计 10：不画灰按钮，改说明 + 去网页端入口）
+YIELD_CONTROL_OFF_NOTE = (
+    "本机接单控制已关闭（client.tray.control.enabled=false / 过期）——"
+    "开关没打开之前「暂停接单 / 恢复接单」点多少次都不会生效；"
+    "关闭后退回命令行：djb-node start / djb-node status。")
+
+
+def _heartbeat_text(value: Any) -> str:
+    """心跳时间 → 「12 秒前 / 2 分钟前」；读不到如实说「—」。"""
+    moment = _parse_ts(value)
+    if moment is None:
+        return "—" if not value else str(value)
+    delta = max(0, int((datetime.now(timezone.utc) - moment).total_seconds()))
+    if delta < 60:
+        return str(delta) + " 秒前"
+    if delta < 3600:
+        return str(delta // 60) + " 分钟前"
+    return str(delta // 3600) + " 小时前"
+
+
 def _yield(snapshot: Snapshot) -> View:
     data = _section(snapshot, "yield")
     available = snapshot.ok("yield")
@@ -3193,6 +3228,9 @@ def _yield(snapshot: Snapshot) -> View:
     paused = state == "paused"
     reason_raw = str(data.get("reason") or "")
     reason = data.get("reason_label") or data.get("reason")
+    # #10（0.7.8）：接单控制开关（client.tray.control.enabled）。字段缺省按开（0.7.7 行为）。
+    control_raw = data.get("control_enabled")
+    control_on = True if control_raw is None else bool(control_raw)
     can_pause = state in ("online", "starting")
     can_resume = paused and reason_raw in ("", "user_paused")
     if can_pause:
@@ -3215,51 +3253,82 @@ def _yield(snapshot: Snapshot) -> View:
     # 「已回读」只在切档动作成功后出现（控制器注入 `readback_ok`）。
     verified = bool(data.get("readback_ok"))
     active_key = next((key for key, _l, value in YIELD_TIERS if value == preset), "")
-    rows = tuple(Row((label, key, (MARK_DONE + " 当前") if key == active_key else MARK_IDLE),
-                     key=key)
-                 for key, label, _value in YIELD_TIERS)
-    # 审计 P2-4（2026-12-13）：``rows`` 来自常量表（永远非空），旧写法 ``enabled=bool(rows)``
-    # 等于**永远可点**：真正的前提是「读得到本机配置」+「表格里选中了一档」，缺哪个都只能是
-    # 空操作。现在按这两个前提置灰，并把原因写进 reason（选中态由 controller 注入）。
-    labels = tuple(label for _key, label, _value in YIELD_TIERS)
-    selected = str(data.get("selected") or "")
-    if not available:
-        apply_reason = "暂不可用（读不到当前的档位设置）：先点「刷新」重试"
-    elif selected not in labels:
-        apply_reason = "先在表格里选中一档（" + " / ".join(labels) + "），再点这里"
+    active_label = YIELD_LABEL_BY_KEY.get(active_key, "")
+    # ── 顶部状态行（设计 10：● 接单中 · 档位：均衡 / online · accepting=true · 心跳 12 秒前）
+    accepting = data.get("accepting")
+    accepting_text = "true" if accepting is True else "false" if accepting is False else "—"
+    heartbeat = _heartbeat_text(data.get("heartbeat_at"))
+    if state in ("online", "starting", "running"):
+        status_value = "● 接单中" + (" · 档位：" + active_label if active_label else "")
+        status_tone = "mint"
+    elif paused:
+        if reason_raw == "user_paused":
+            status_value = "● 已暂停接单 · 由本机手动暂停（user_paused）"
+        else:
+            status_value = "● 已暂停接单 · " + str(reason or reason_raw or "原因未知")
+        status_tone = "amber"
+    elif state == "stopped":
+        status_value = "○ 已停止"
+        status_tone = "muted"
+    elif state in ("offline", "disconnected"):
+        status_value = "○ 离线"
+        status_tone = "muted"
     else:
-        apply_reason = ""
+        status_value = "○ 状态未知（" + state + "）"
+        status_tone = "muted"
+    status_meta = (state + " · accepting=" + accepting_text
+                   + (" · 心跳 " + heartbeat if heartbeat else "")
+                   + (" · " + str(reason) if reason else ""))
     if active_key:
-        now_text = next(label for key, label, _v in YIELD_TIERS if key == active_key)
+        now_text = active_label
         now_meta, now_tone = ("本机配置 · 已回读" if verified else "本机配置"), "mint"
     else:
         now_text = "未知（没有回读到）"
         now_meta, now_tone = "读不到就不猜；点下面三档之一可重新写一次", "amber"
+    # ── 三档卡片（#10）：点即切（表格行 = 一张档位卡；行内按钮 / 回车双击 / 单击都走 yield.tier）
+    rows = tuple(
+        Row((label, YIELD_TIER_DESC.get(key, ""),
+             (MARK_DONE + " 当前") if key == active_key else ""),
+            key=key,
+            actions=(Action("yield.tier", "切到" + label),))
+        for key, label, _value in YIELD_TIERS)
+    cards: list[Card] = [Card("当前状态", status_value, status_meta, status_tone)]
+    if paused:
+        cards.append(Card("已暂停接单", status_value,
+                          "不接新任务；已接的任务照常完成；恢复点右边按钮即可。", "amber"))
+    cards.extend((Card("接单", _flag(accepting, "允许", "禁止", "未确认"), "", "default"),
+                  Card("档位", now_text, now_meta, now_tone)))
+    if not control_on:
+        # 开关关/过期：不画灰按钮，改说明块 + 「去网页端打开控制开关 ↗」
+        actions: tuple[Action, ...] = (
+            Action("yield.control_console", "去网页端打开控制开关 ↗"),
+            Action("yield.refresh", "刷新状态"),
+        )
+    else:
+        actions = (Action("yield.pause", "暂停接单", enabled=can_pause,
+                          reason=pause_reason, primary=True),
+                   Action("yield.resume", "恢复接单", enabled=can_resume,
+                          reason=resume_reason),
+                   Action("yield.refresh", "刷新状态"))
+    notes = [
+        "点「全速 / 均衡 / 省心」→ 小确认「切到 全速？」→ 写入 → 回读 → 对勾移到新档；失败红字 + 原因。",
+        "切档不打断在跑的任务、不重启服务；暂停/恢复是另一个动作，与托盘读同一份状态。",
+        "本版只记录档位偏好；并发控制与自动暂停在后续版本生效。",
+    ]
+    if not control_on:
+        notes.insert(0, YIELD_CONTROL_OFF_NOTE)
+    elif control_raw is None:
+        pass
     return View(
         key="yield", title="暂停接单",
         # 「暂停」是**状态**不是档位（owner D-1）：它只由下面两个按钮进出
         subtitle="三档模式 · 暂停是状态，不占档位",
-        cards=(Card("当前状态", _yield_state_text(state),
-                    str(reason or data.get("reason_label") or "无暂停原因"),
-                    _yield_state_tone(state)),
-               Card("接单", _flag(data.get("accepting"), "允许", "禁止", "未确认"), "", "default"),
-               Card("档位", now_text, now_meta, now_tone)),
-        table=Table(("档位", "键", "当前"), rows, empty="档位暂不可用",
-                    activate="yield.apply_mode", title="档位"),
-        actions=(Action("yield.apply_mode", "切到选中的档位", enabled=not apply_reason,
-                        reason=apply_reason, primary=True),
-                 Action("yield.pause", "暂停接单", enabled=can_pause,
-                        reason=pause_reason),
-                 Action("yield.resume", "恢复接单", enabled=can_resume,
-                        reason=resume_reason)),
+        cards=tuple(cards),
+        table=Table(("档位", "说明", "当前"), rows, empty="档位暂不可用",
+                    activate="yield.tier", click_activate=True, title="档位"),
+        actions=actions,
         unavailable=_missing(snapshot, ("yield",)),
-        notes=("先选中一档（↑↓ 或点击），再点「切到选中的档位」或按回车："
-               "会先问一次，确认后写本机配置并回读 daemon。",
-               "切档不打断在跑的任务、不重启服务；暂停/恢复是另一个动作，"
-               "与托盘读同一份状态。",
-               # RC15-039 复核 M7（owner a′）：用**正面**口径说同一件事，别和上面的档位
-               # 描述互相打脸——"只记录偏好"是这版真实做的事，"后续版本生效"是真实计划。
-               "本版只记录档位偏好；并发控制与自动暂停在后续版本生效。"),
+        notes=tuple(notes),
     )
 
 

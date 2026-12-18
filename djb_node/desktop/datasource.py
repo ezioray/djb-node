@@ -1645,6 +1645,19 @@ class LocalDataSource:
             preset = str(getattr(store.profile(), "preset", "") or "")
         except Exception:
             pass
+        # #10（0.7.8）：接单控制开关（client.tray.control.enabled，含到期强制关）。
+        # 关/过期 → 界面给说明块（不是灰按钮）；求值失败按关闭处理（fail-closed）。
+        control_on: bool | None = None
+        try:
+            from ..config import Paths, load_config
+            from ..tray.actions import control_enabled
+            control_on = bool(control_enabled(load_config(Paths(str(self._home)))))
+        except Exception:
+            try:
+                from ..tray.actions import control_enabled
+                control_on = bool(control_enabled(None))
+            except Exception:
+                control_on = None
         return {"state": data.get("state") or "unknown",
                 "reason": data.get("reason"),
                 "reason_label": data.get("reason_label"),
@@ -1653,6 +1666,7 @@ class LocalDataSource:
                 "heartbeat_at": data.get("heartbeat_at"),
                 "mode": mode,
                 "preset": preset,
+                "control_enabled": control_on,
                 "yield_enabled": data.get("yield_enabled")}
 
     def _account(self) -> Mapping[str, Any]:

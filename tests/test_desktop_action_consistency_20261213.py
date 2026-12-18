@@ -66,12 +66,18 @@ def test_disabled_actions_always_say_why() -> None:
 
 def test_selection_dependent_actions_are_greyed_without_a_selection() -> None:
     snapshot = app_mod.demo_snapshot()
-    for view_key, action_key, hint in (("yield", "yield.apply_mode", "选中一档"),
-                                       ("receipts", "receipts.verify", "选中一条收据")):
+    for view_key, action_key, hint in (("receipts", "receipts.verify", "选中一条收据"),):
         action = next(item for item in _build(view_key, snapshot).actions
                       if item.key == action_key)
         assert action.enabled is False, action_key + " 没选中行时不该可点"
         assert hint in action.reason, action_key + " 的置灰理由要说清「先选行」"
+    # #10（0.7.8）：档位改成三张卡「点即切」——不再有「先选行才可点」的全局按钮；
+    # 每一行自己的行内动作（切到全速/均衡/省心）必须始终可点（点了才确认）。
+    yield_view = _build("yield", snapshot)
+    assert "yield.apply_mode" not in {item.key for item in yield_view.actions}
+    row_actions = [action for row in yield_view.table.rows for action in row.actions]
+    assert row_actions and all(action.key == "yield.tier" and action.enabled
+                               for action in row_actions)
 
 
 def test_with_a_selection_injected_they_become_clickable() -> None:
@@ -83,8 +89,7 @@ def test_with_a_selection_injected_they_become_clickable() -> None:
     sections["receipts"] = {**dict(sections.get("receipts") or {}), "selected": "r_1"}
     patched = dataclasses.replace(snapshot, sections=sections)
 
-    for view_key, action_key in (("yield", "yield.apply_mode"),
-                                 ("receipts", "receipts.verify")):
+    for view_key, action_key in (("receipts", "receipts.verify"),):
         action = next(item for item in _build(view_key, patched).actions
                       if item.key == action_key)
         assert action.enabled is True, action_key + " 选中之后必须可点"
@@ -185,25 +190,25 @@ def test_narrow_tab_order_uses_visible_combo_not_hidden_sidebar(env: _Env) -> No
 
 def test_selecting_a_row_makes_the_action_clickable_without_a_full_repaint(env: _Env) -> None:
     app, controller, root = env.app, env.controller, env.root
-    app.show_view("yield")
+    app.show_view("receipts")
     root.update()
 
-    button = app._action_buttons["yield.apply_mode"]            # noqa: SLF001
-    reason_label = app._action_reason_labels["yield.apply_mode"]  # noqa: SLF001
+    button = app._action_buttons["receipts.verify"]             # noqa: SLF001
+    reason_label = app._action_reason_labels["receipts.verify"]  # noqa: SLF001
     assert button._enabled is False, "没选行就亮着 = 审计说的「可点但必然空操作」"
     assert bool(reason_label.winfo_ismapped()) is True
     title_before = app._last_view.title                         # noqa: SLF001
 
     rows = app._tree.get_children()                             # noqa: SLF001
-    assert rows, "yield 表格应该有档位行"
+    assert rows, "demo 快照应该有收据行"
     app._tree.selection_set(rows[0])                            # noqa: SLF001
     app._on_row_select()                                        # noqa: SLF001
     root.update()
 
-    assert button._enabled is True, "选中一档之后按钮必须立刻可点"
+    assert button._enabled is True, "选中一条收据之后按钮必须立刻可点"
     assert bool(reason_label.winfo_ismapped()) is False, "可点了就把「先选行」那句收起来"
     assert app._last_view.title == title_before, "只该就地改按钮，不该整页重画"   # noqa: SLF001
-    assert controller.selected.get("yield"), "选中态要落到控制器（视图层不持有选中态）"
+    assert controller.selected.get("receipts"), "选中态要落到控制器（视图层不持有选中态）"
 
     app._tree.selection_remove(rows[0])                         # noqa: SLF001
     app._on_row_select()                                        # noqa: SLF001
@@ -211,19 +216,15 @@ def test_selecting_a_row_makes_the_action_clickable_without_a_full_repaint(env: 
 
     assert button._enabled is False, "取消选中要回到置灰"
     assert bool(reason_label.winfo_ismapped()) is True, "置灰时那句理由要回来"
-    assert not controller.selected.get("yield")
+    assert not controller.selected.get("receipts")
 
 
-def test_receipts_verify_follows_the_same_rule(env: _Env) -> None:
+def test_yield_tiers_are_click_to_switch_cards(env: _Env) -> None:
+    """#10：档位是「点即切」的卡片（click_activate + 行内 yield.tier），不再是先选行再点按钮。"""
     app, root = env.app, env.root
-    app.show_view("receipts")
+    app.show_view("yield")
     root.update()
-    button = app._action_buttons["receipts.verify"]             # noqa: SLF001
-    assert button._enabled is False
-
-    rows = app._tree.get_children()                             # noqa: SLF001
-    assert rows, "demo 快照应该有收据行"
-    app._tree.selection_set(rows[0])                            # noqa: SLF001
-    app._on_row_select()                                        # noqa: SLF001
-    root.update()
-    assert button._enabled is True
+    table = app._table                                         # noqa: SLF001
+    assert table.activate == "yield.tier" and table.click_activate is True
+    assert [row.key for row in table.rows] == ["full", "balanced", "saver"]
+    assert all(row.actions and row.actions[0].key == "yield.tier" for row in table.rows)

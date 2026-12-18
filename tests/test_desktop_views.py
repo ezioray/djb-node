@@ -1430,11 +1430,14 @@ def test_yield_table_has_exactly_three_tiers_and_paused_is_not_one_of_them(tmp_p
 
 def test_yield_current_tier_comes_from_the_preset_and_degrades_honestly(tmp_path):
     view = make_controller(tmp_path, sections=_yield_sections("全力以赴")).show("yield")
-    # RC15-039 复核 M7：说明列已删（列 = 档位 / 键 / 当前）
-    assert view.table.columns == ("档位", "键", "当前")
+    # 0.7.8 / #10：三档卡片（列 = 档位 / 说明 / 当前），点卡片（单击/回车/行内按钮）即切
+    assert view.table.columns == ("档位", "说明", "当前")
     current = [row.cells[0] for row in view.table.rows if "当前" in row.cells[2]]
     assert current == ["全速"]                        # 「全速」在本机命令里叫「全力以赴」
-    assert view.table.activate == "yield.apply_mode"  # 回车/双击能切
+    assert view.table.activate == "yield.tier" and view.table.click_activate is True
+    assert all(row.actions and row.actions[0].key == "yield.tier"
+               for row in view.table.rows)
+    assert "yield.apply_mode" not in {a.key for a in view.actions}   # 旧两步入口已删
     unknown = make_controller(tmp_path, sections=_yield_sections("")).show("yield")
     assert not any("当前" in row.cells[2] for row in unknown.table.rows)
     assert "未知（没有回读到）" in unknown.plain_text()
