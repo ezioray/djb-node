@@ -17,6 +17,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from decimal import Decimal, InvalidOperation
+
 from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
@@ -33,7 +35,8 @@ __all__ = [
     "VIEWS",
     "VIEW_KEYS", "VIEW_TITLES", "View", "build_view", "build_views", "page_kicker",
     "YIELD_PRESET_BY_KEY", "YIELD_PRESET_BY_LABEL", "YIELD_TIERS",
-    "A2_MANIFEST_PATH", "A2_PROMPT", "A2_RECEIPT_NOTE", "A2_ROLE", "A2_STEPS", "A2_BOUNDARY",
+    "A2_MANIFEST_PATH", "A2_MODEL_FALLBACK", "A2_PROMPT", "A2_PROMPT_TEMPLATE",
+    "A2_RECEIPT_NOTE", "A2_ROLE", "A2_STEPS", "A2_BOUNDARY", "a2_prompt", "agent_prompt_for",
     "Filter", "with_field_errors",
 ]
 
@@ -1475,7 +1478,11 @@ def tone_for_state(state: str) -> str:
 
 
 def _receipt_time_ok(row: Mapping[str, Any], time_filter: str, now: datetime) -> bool:
-    """时间筛选（近 7 天 / 今天 / 近 30 天 / 全部）。时间读不出来的行**不丢**（只受其它筛选约束）。"""
+    """时间筛选（近 7 天 / 今天 / 近 30 天 / 全部）。时间读不出来的行**不丢**（只受其它筛选约束）。
+
+    时间窗的锚点是**快照 ``fetched_at``**（这次取数的时刻；没有才用本机当前时间）——
+    与总览「近 24 小时」同一个锚点（:func:`_overview`），demo 数据也自洽。
+    """
     if time_filter == "all":
         return True
     moment = _parse_ts(row.get("created_at") or row.get("issued_at") or row.get("ts"))
@@ -1885,7 +1892,10 @@ def _receipts(snapshot: Snapshot) -> View:
     check_filter = str(filters.get("check") or "all")
     model_filter = str(filters.get("model") or "all")
     query = str(filters.get("q") or "").strip()
-    filtered_rows = _filter_receipts(raw_rows, filters)
+    # 0.7.8（#9）：时间窗以快照 fetched_at 为锚点（demo 的收据是 2026-10-31/11-01 的，
+    # 快照 fetched_at=2026-11-01T12:00+0800 → 「近 7 天 / 今天」都筛得到，不靠本机墙钟）。
+    anchor = _parse_ts(snapshot.fetched_at) or datetime.now(timezone.utc)
+    filtered_rows = _filter_receipts(raw_rows, filters, now=anchor)
     rows = _receipt_rows(filtered_rows, with_model=True)
     # 审计 P2-4（2026-12-13）：``enabled`` 必须等于"真能做"，做不了就置灰 + 说原因。
     # 「校验选中收据」没有选中行时点下去只能是空操作，所以把选中态也纳入启用条件
@@ -1935,8 +1945,17 @@ def _receipts(snapshot: Snapshot) -> View:
                      if str(row.get("model") or "")})
     model_options = (("all", "全部"),) + tuple((name, name) for name in models)
     cache = receipts.get("cache") if isinstance(receipts.get("cache"), Mapping) else {}
+    stale_banner = ""
     if cache:
-        if bool(cache.get("cached")):
+        if cache.get("stale"):
+            # 设计 09：云端取不到时读上次缓存 → 黄条（unavailable 在 app 里是琥珀色那一行）
+            cache_text = ("显示 " + str(cache.get("fetched_at") or "上次")
+                          + " 的缓存 · 云端暂时取不到，点「刷新（强制重拉）」再试")
+            stale_banner = ("显示 " + str(cache.get("fetched_at") or "上次") + " 的缓存"
+                            + ("（" + str(cache.get("reason")) + "）"
+                               if cache.get("reason") else "")
+                            + "：云端收据暂时取不到，这是上次拿到的")
+        elif bool(cache.get("cached")):
             cache_text = ("数据来自 " + str(cache.get("fetched_at") or "上次")
                           + " 缓存 · " + str(cache.get("ttl_s") or 60) + " 秒后过期")
         else:
@@ -1971,7 +1990,8 @@ def _receipts(snapshot: Snapshot) -> View:
         actions=(Action("receipts.verify", "校验选中收据",
                         enabled=not verify_reason, reason=verify_reason),
                  Action("receipts.refresh", "刷新（强制重拉）")),
-        unavailable=_missing(snapshot, ("receipts",)),
+        unavailable=tuple(_missing(snapshot, ("receipts",)))
+                    + ((stale_banner,) if stale_banner else ()),
         notes=tuple(filter(None, (
             summary,
             cache_text,
@@ -2072,13 +2092,27 @@ A2_PROMPT_LEAD = (
 #: 硬约束（测试会扫）：不出现任何真实凭据形态（``sk-`` / ``djb_sc_`` / ``Bearer`` /
 #: 长 hex），``credential_ref`` 只写路径或环境变量名；只绑 127.0.0.1；清单落
 #: :data:`A2_MANIFEST_PATH`。
-A2_PROMPT = """\
+#: #13（0.7.8 / CR-20261208 §3）：提示词的三个**实际取值**的来源 ——
+#:   * PORT = 8791（CR §3 默认端口；客户端没有端口设置项）；
+#:   * CONCURRENCY = facts.PRESET_CONCURRENCY[facts.DEFAULT_PRESET]（省心档 = 2；与让路页同一份常量）；
+#:   * MODEL = token_plan 模型清单首项（没有就留占位「<可替换为你的模型 ID>」）。
+A2_PROXY_PORT = 8791
+A2_CONCURRENCY = int(facts.PRESET_CONCURRENCY.get(facts.DEFAULT_PRESET, 2))
+A2_MODEL_FALLBACK = "<可替换为你的模型 ID>"
+
+#: A2 提示词模板（票面 §3 v1 的落地版）：让客户**自己的** Agent 在本机造一个转发 proxy。
+#: 三个 ``{{...}}`` 由 :func:`a2_prompt` 按实际值填；其余保持 CR §3 原话。
+#:
+#: 硬约束（测试会扫）：不出现任何真实凭据形态（``sk-`` / ``djb_sc_`` / ``Bearer`` /
+#: 长 hex），``credential_ref`` 只写路径或环境变量名；只绑 127.0.0.1；清单落
+#: :data:`A2_MANIFEST_PATH`。
+A2_PROMPT_TEMPLATE = """\
 你是我的 DJB A2 接入助手。目标：在这台机器上做一个只监听本机的转发代理（proxy），把 OpenAI / Anthropic 兼容请求转发给我这个 Agent 已经在用的上游额度。凭据只留在本机：不上传、不打印、不写进仓库、不发到聊天窗口。请直接动手，不要只给步骤说明。
 
-客户端给我的参数（括号里是默认值）：
-- 监听地址：127.0.0.1:8791（端口默认 8791；只许绑本机，禁止 0.0.0.0，不许开局域网/公网）
-- 对外模型标识：用我这条订阅实际能调的模型 ID
-- 并发上限：2
+客户端给我的参数：
+- 监听地址：127.0.0.1:{{PORT}}（只许绑本机，禁止 0.0.0.0，不许开局域网/公网）
+- 对外模型标识：{{MODEL}}（不是这个就换成我这条订阅实际能调的模型 ID）
+- 并发上限：{{CONCURRENCY}}
 - 清单落盘：~/.djb/a2.json（chmod 600）
 
 第一步 选后端形态（选真能跑通的那种）：
@@ -2087,11 +2121,12 @@ B. CLI 包装：我只有订阅账号、没有可编程 Key —— 由 proxy 调
 
 第二步 写 proxy（单文件，优先 Python 3 标准库，不装新依赖），落盘到 ~/.djb/a2_proxy.py，必须实现：
 1. GET  /healthz              → {"ok":true,"mode":"A 或 B"}，不含任何凭据
-2. GET  /v1/models            → 至少有我声明的模型
+2. GET  /v1/models            → 至少包含 {{MODEL}}
 3. POST /v1/chat/completions  → 转发；stream=true 时按 SSE 原样透传
-4. 并发超过上限就返回 429；上游 4xx/5xx 原样返回状态码与错误类型，绝不伪造成功
-5. 不落请求正文；日志只记 method / path / status / latency_ms / usage token 数
-6. 凭据只从环境变量或本机凭据文件读：不进命令行参数、不进日志、不进 git
+4. POST /v1/messages          → （可选）Anthropic 形状：同样透传（请求/响应按 Anthropic 形状转发）
+5. 并发超过 {{CONCURRENCY}} 就返回 429；上游 4xx/5xx 原样返回状态码与错误类型，绝不伪造成功
+6. 不落请求正文；日志只记 method / path / status / latency_ms / usage token 数
+7. 凭据只从环境变量或本机凭据文件读：不进命令行参数、不进日志、不进 git
 
 第三步 跑起来并自测：后台启动（pid 写 ~/.djb/a2.pid）→ 请求 /healthz 与 /v1/models → 发一条 max_tokens=8 的最小请求，确认 200 且带回 usage。
 
@@ -2100,17 +2135,48 @@ endpoint / model / credential_ref / concurrency_limit / receipt_sample
 - credential_ref 只写路径或环境变量名（例如 env:你的变量名、~/.djb/a2.json），绝不写明文
 - receipt_sample 用刚才那次真实调用的结构：{"model":…,"prompt_tokens":…,"completion_tokens":…,"latency_ms":…,"status":…}
 
-第五步 只输出下面这一段，方便我留档：
+第五步 只输出下面这一段，方便我粘回 DJB 客户端：
 A2_READY
-endpoint=http://127.0.0.1:8791/v1
-model=<实际模型 ID>
+endpoint=http://127.0.0.1:{{PORT}}/v1
+model={{MODEL}}
 credential_ref=<路径或环境变量名>
-concurrency_limit=2
+concurrency_limit={{CONCURRENCY}}
 receipt_sample=<一行 JSON>
+mode=A|B
 
 失败就输出 A2_FAILED: <HTTP 状态码或错误类型>，不要编造成功；如果我这条订阅根本没有任何可编程入口，就输出 A2_UNSUPPORTED: <原因>，我改用 A1（在客户端直接填 Key）。
 
 约束：只用我已经有权使用的额度与接口；不读、不上传我的订阅凭据；不改动其他 provider 的配置；要装包、改系统设置、开防火墙时先问我；不把请求内容写进日志或文件。"""
+
+
+def a2_prompt(*, port: int = A2_PROXY_PORT, concurrency: int = A2_CONCURRENCY,
+              model: str = A2_MODEL_FALLBACK) -> str:
+    """按**实际值**填 A2 提示词（CR-20261208 §3：``{{PORT}} / {{MODEL}} / {{CONCURRENCY}}``）。
+
+    默认值 = 客户端默认渲染（端口 8791 / 并发 2 / 模型占位）；页面与复制按钮都走这里，
+    不许各写一份。三个值都不含凭据。
+    """
+    text = A2_PROMPT_TEMPLATE
+    text = text.replace("{{PORT}}", str(int(port)))
+    text = text.replace("{{CONCURRENCY}}", str(int(concurrency)))
+    text = text.replace("{{MODEL}}", str(model or A2_MODEL_FALLBACK).strip()
+                        or A2_MODEL_FALLBACK)
+    return text
+
+
+#: 默认参数下的提示词（占位模型）——兼容旧引用；页面按快照走 :func:`agent_prompt_for`。
+A2_PROMPT = a2_prompt()
+
+
+def agent_prompt_for(snapshot: Snapshot) -> str:
+    """这一页/复制按钮用的 A2 提示词：MODEL 取 ``token_plan`` 模型清单首项。"""
+    plan = _section(snapshot, "token_plan")
+    model = ""
+    for item in (plan.get("models") or []):
+        if isinstance(item, Mapping) and str(item.get("model") or "").strip():
+            model = str(item.get("model")).strip()
+            break
+    return a2_prompt(model=model or A2_MODEL_FALLBACK)
 
 #: 五字段回执契约（票面 §4）：客户端**只校验结构**，永不读取凭据值
 A2_RECEIPT_NOTE = (
@@ -2161,7 +2227,8 @@ def _agent(snapshot: Snapshot) -> View:
         # CR-20261208：说明段 → 三步 → 边界 → 提示词 → 五字段（顺序即阅读顺序）。
         # 数据层自带 note 时放最后：它是本机事实（如「下行令牌只读展示」），不是教学文案。
         notes=tuple(filter(None, (
-            A2_ROLE, A2_STEPS, A2_BOUNDARY, A2_PROMPT_LEAD, A2_PROMPT, A2_RECEIPT_NOTE,
+            A2_ROLE, A2_STEPS, A2_BOUNDARY, A2_PROMPT_LEAD, agent_prompt_for(snapshot),
+            A2_RECEIPT_NOTE,
             str(agent.get("note") or "凭据不上屏、不进日志。"),
         ))),
     )
@@ -3032,8 +3099,8 @@ def _token_plan(snapshot: Snapshot) -> View:
                           and str(plan.get("secret_seen") or "").strip() not in ("", "未保存"))
                   else (("下一步：点「② 保存链接」把模型落到本机")
                         if not rows else
-                        ("下一步：第 4 步逐模型填三价（未命中/命中/输出）"
-                         " → 点「保存本页三价」；也可以点「编辑三价（弹窗）」逐行改"))),
+                        ("下一步：第 4 步逐模型填三价——在模型清单每行点「设置三价」"
+                         "（弹窗里填未命中/命中/输出）；也可以点「按照推荐价格（全部）」"))),
         cards=(
             Card("共享状态", state_text, bound_text + " · 节点 " + mask_node_id(node_id),
                  "amber" if bound is False else state_tone),
@@ -3142,12 +3209,14 @@ def _token_plan_contrib_view(snapshot: Snapshot, plan: Mapping[str, Any],
         state = "stopped"
     elif expires_at and now >= expires_at:
         state = "expired"
-    elif bool(contrib.get("paused")) or (
-            status_state == "paused" and str(status.get("reason") or "") == "user_paused"):
+    elif bool(contrib.get("paused")) or status_state == "paused":
+        # 0.7.8 复核（P2）：status 说 paused 一律归「已暂停」（自动暂停也不许落 offline）。
         state = "paused"
     elif (not status_ok) or status_state != "online":
         state = "offline"
-    elif total_models and announceable == 0:
+    elif announceable == 0:
+        # 0.7.8 复核（P2）：可公告模型为 0（含 total_models == 0 的「还没有模型」）→ 门控中，
+        # 不许写「正在共享」。
         state = "gated"
     else:
         state = "sharing"
@@ -3166,13 +3235,21 @@ def _token_plan_contrib_view(snapshot: Snapshot, plan: Mapping[str, Any],
     elif state == "sharing":
         line = "正在共享：报价已上线，网关会把符合条件的请求路由到这台电脑。"
     elif state == "paused":
-        line = "已暂停接单：在途任务照常完成，服务没有停止；点「继续共享」立刻恢复接单。"
+        pause_reason = str(status.get("reason_label") or status.get("reason") or "")
+        if pause_reason in ("", "user_paused"):
+            line = "已暂停接单：在途任务照常完成，服务没有停止；点「继续共享」立刻恢复接单。"
+        else:
+            line = ("已暂停接单（" + pause_reason + "）：在途任务照常完成，服务没有停止；"
+                    "先处理暂停原因，再点「继续共享」。")
     elif state == "stopped":
         line = "已停止共享：不再续期、不再接新任务；已上报的报价到期后自动撤下。"
     elif state == "expired":
         line = "报价已到期（TTL 走完）：云端已自动撤下，不再接新任务。"
     elif state == "gated":
-        line = "门控：可公告模型为 0（探针未通过 / 还没公告模型）——网关不会把请求路由过来。"
+        line = ("门控：可公告模型为 0（" +
+                ("还没有模型：先完成第 2 步「② 保存链接」和第 4 步逐模型设价"
+                 if total_models == 0 else "探针未通过 / 还没公告模型") +
+                "）——网关不会把请求路由过来。")
     else:
         line = ("daemon 没在运行（或状态读不到）：这台电脑现在收不到任务。"
                 + ("" if status_ok else "（状态暂不可用）"))
@@ -3220,7 +3297,7 @@ def _token_plan_contrib_view(snapshot: Snapshot, plan: Mapping[str, Any],
     # ── 实时调用清单：本机 receipts 最近 20 条（新的在上面）
     stamped: list[tuple[float, Mapping[str, Any]]] = []
     for row in receipt_rows:
-        moment = _parse_ts(row.get("created_at") or row.get("ts"))
+        moment = _parse_ts(row.get("created_at") or row.get("issued_at") or row.get("ts"))
         stamped.append((moment.timestamp() if moment is not None else 0.0, row))
     stamped.sort(key=lambda item: item[0], reverse=True)
     table_rows: list[Row] = []
@@ -3264,7 +3341,12 @@ def _token_plan_contrib_view(snapshot: Snapshot, plan: Mapping[str, Any],
     today_amount = str(earnings.get("today") or "").strip()
     currency = str(earnings.get("currency") or "USDT")
     fee_pct = format(facts.service_fee_percent(_plan_fee_bps(plan)), "g")
-    settled_flag = earnings.get("settled") not in (None, "")
+    # 0.7.8 复核（P2）：``settled`` 是金额字符串 —— "0" / "0.00" 也是非空，不能算「已结算」；
+    # 按 Decimal > 0 判；读不出来（脏值）按未结算（不谎报已结算）。
+    try:
+        settled_flag = Decimal(str(earnings.get("settled") or "0").strip() or "0") > 0
+    except (InvalidOperation, ValueError, TypeError):
+        settled_flag = False
     latest_epoch, latest_row = stamped[0] if stamped else (0.0, {})
     if latest_epoch:
         last_call = _ago(max(0, int(now - latest_epoch)))
@@ -3307,6 +3389,9 @@ def _token_plan_contrib_view(snapshot: Snapshot, plan: Mapping[str, Any],
         + (" · 节点 " + mask_node_id(node_id) if node_id else ""),
         "「暂停只停接新任务，不停服务」·「停止共享 = 不续期 + 暂停接单，已上报的报价到期自动撤下（要确认）」",
         "数据都在本机（status / token_plan / receipts / earnings）；3 秒本地刷新，不打服务器。",
+        # rev-node 复核 P2：「已暂停 / 已停止」的本地标记只在本次会话内；重启客户端后按本机
+        # daemon 的实际状态（status）重判 —— 不谎称「永久记住」。
+        "「已暂停 / 已停止」的本地标记只在本次会话内有效；重启客户端后按本机服务的实际状态重判。",
     )
     step_tabs = tuple(StepTab(label=item.label, action=item.key, active=False)
                       for item in _TOKEN_PLAN_STEP_TABS) + (
@@ -3578,7 +3663,7 @@ YIELD_TIER_DESC: dict[str, str] = {
 YIELD_CONTROL_OFF_NOTE = (
     "本机接单控制已关闭（client.tray.control.enabled=false / 过期）——"
     "开关没打开之前「暂停接单 / 恢复接单」点多少次都不会生效；"
-    "关闭后退回命令行：djb-node start / djb-node status。")
+    "要暂停/恢复接单，先点下面「去网页端打开控制开关」，在网页端打开这个开关（或等它重新打开）。")
 
 
 def _heartbeat_text(value: Any) -> str:

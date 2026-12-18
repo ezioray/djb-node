@@ -778,21 +778,38 @@ class DesktopController:
         """
         hook = self.probe_via
         if hook is not None:
+            # 图 08 ②：点击 200ms 内就要有反馈 —— 先写「探测中」进度（total 待 worker
+            # 列完上游再填），**再**派发 worker。顺序不能反：worker 可能在 hook() 里
+            # 同步跑完（写 done / None），主线程事后又盖回 {"state":"probing"} →
+            # 按钮永久卡「⟳ 探测中…」（rev-node 复核 P1）。
+            self.probe_progress = {"state": "probing", "done": 0, "total": 0,
+                                   "current": ""}
             try:
                 started = hook()
             except Exception:                      # 异步通道坏了 → 回落同步
                 started = False
             if started:
-                # 图 08 ②：点击 200ms 内就要有反馈 —— 立刻写一条「探测中」进度（total 待
-                # worker 列完上游再填），app 侧轮询重画按钮/进度条。
-                self.probe_progress = {"state": "probing", "done": 0, "total": 0,
-                                       "current": ""}
                 return ActionResult("正在探测上游（L1 列表 + L2 推理 / L3 流式，通常 10 秒内）…",
                                     effect="probe", payload={"state": "probing"})
+            self.probe_progress = None               # 没派发出去 → 走同步
         return self.run_probe()
 
     def run_probe(self) -> ActionResult:
-        """worker 侧：逐个上游探测，并把结论翻成一条人话（不碰控件）。"""
+        """worker 侧：逐个上游探测，并把结论翻成一条人话（不碰控件）。
+
+        所有出口（cli 未接通 / ``upstream list`` 抛错 / 没有上游 / 遍历异常 / 正常完成）
+        都必须离开 ``probing``：``finally`` 兜底清掉残留的 probing，否则「立即探测」
+        按钮会一直停在「⟳ 探测中…」。
+        """
+        try:
+            return self._run_probe_once()
+        finally:
+            progress = self.probe_progress
+            if isinstance(progress, Mapping) and progress.get("state") == "probing":
+                self.probe_progress = None
+
+    def _run_probe_once(self) -> ActionResult:
+        """``run_probe`` 的本体（出口清理统一由 ``run_probe`` 的 ``finally`` 兜底）。"""
         if self.cli is None:
             return ActionResult("暂不可用（本机命令通道未接通）；没有发起探测。", ok=False)
         try:
@@ -1041,7 +1058,11 @@ class DesktopController:
         所以这里只要把文本作为 ``payload`` 返回，不需要动渲染层。
         """
         from . import views as _views                   # 延迟导入：避免投影层 ↔ 控制器循环
-        text = str(getattr(_views, "A2_PROMPT", "") or "")
+        # 按当前快照填 MODEL（模型清单首项）；没有模型就是占位「<可替换为你的模型 ID>」——
+        # 页面显示的那段与这里复制出去的是**同一份**（views.agent_prompt_for）。
+        builder = getattr(_views, "agent_prompt_for", None)
+        text = str(builder(self.snapshot) if callable(builder)
+                   else getattr(_views, "A2_PROMPT", "") or "")
         if not text.strip():
             return ActionResult("暂不可用（本版本没有内置 A2 提示词）。", ok=False)
         return ActionResult(f"已复制 A2 提示词（{len(text.splitlines())} 行），"

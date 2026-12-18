@@ -1032,6 +1032,22 @@ class LocalDataSource:
         except ProviderError as exc:
             cloud_error = exc
             note = "云端收据暂不可用：" + exc.reason
+            # 设计 09「超时/离线：读上次缓存 + 黄条」：TTL 已过的旧缓存也要拿来顶一下
+            # （比只剩本机行更接近真实账单），并在 cache 上标 stale + 原因 → 视图出黄条。
+            stale = getattr(self, "_receipts_cache", None)
+            stale_payload = (stale or {}).get("payload") if isinstance(stale, Mapping) else None
+            if cache_on and isinstance(stale_payload, Mapping) and stale_payload.get("rows"):
+                payload = dict(stale_payload)
+                payload["note"] = note
+                try:
+                    age_s = max(0, int(float(self._clock()) - float(stale.get("at") or 0.0)))
+                except (TypeError, ValueError):
+                    age_s = 0
+                payload["cache"] = {"fetched_at": stale.get("fetched_at") or "",
+                                    "age_s": age_s, "ttl_s": self.RECEIPTS_CACHE_TTL_S,
+                                    "cached": True, "stale": True,
+                                    "reason": str(exc.reason or "")}
+                return payload
         else:
             rows, origin, next_cursor = pages["rows"], "cloud", pages["next_cursor"]
             note = _more_note(pages)

@@ -182,3 +182,47 @@ def test_empty_agent_urls_still_use_placeholder_not_value():
     for key in ("openai_base_url", "anthropic_base_url"):
         assert fields[key].value == ""
         assert fields[key].placeholder == "未设置"
+
+
+# ── 7. CR §3 的三处实际取值 + 第 2 步 /v1/messages + A2_READY 的 mode=A|B（rev-node P2）
+def test_prompt_carries_the_concrete_defaults_and_an_anthropic_messages_endpoint():
+    text = vw.A2_PROMPT
+    assert "127.0.0.1:8791" in text                       # PORT = 8791（CR §3 默认）
+    assert "并发上限：2" in text                          # CONCURRENCY = 2
+    assert "并发超过 2 就返回 429" in text
+    assert "POST /v1/messages" in text and "Anthropic 形状" in text
+    # A2_READY 回执块必须带 mode=A|B
+    block = text.split("A2_READY", 1)[1]
+    assert "mode=A|B" in block
+
+
+def test_prompt_fills_the_model_from_the_token_plan_model_list():
+    snapshot = demo_snapshot()
+    sections = dict(snapshot.sections)
+    plan = dict(sections.get("token_plan") or {})
+    plan["models"] = [{"model": "claude-sonnet-4", "upstream_id": "up_1"},
+                      {"model": "gpt-5.2", "upstream_id": "up_1"}]
+    sections["token_plan"] = plan
+    text = vw.agent_prompt_for(ds.Snapshot(sections))
+    assert "对外模型标识：claude-sonnet-4" in text
+    assert "model=claude-sonnet-4" in text
+    assert vw.A2_MODEL_FALLBACK not in text               # 有实际模型就不留占位
+    view = vw.build_view("agent", ds.Snapshot(sections))
+    assert "对外模型标识：claude-sonnet-4" in view.plain_text()
+
+
+def test_prompt_keeps_a_replaceable_placeholder_when_there_is_no_model():
+    assert "对外模型标识：" + vw.A2_MODEL_FALLBACK in vw.A2_PROMPT
+    assert "model=" + vw.A2_MODEL_FALLBACK in vw.A2_PROMPT
+    assert "可替换" in vw.A2_MODEL_FALLBACK
+
+
+def test_copy_prompt_uses_the_same_actual_model_as_the_page():
+    sections = dict(demo_snapshot().sections)
+    plan = dict(sections.get("token_plan") or {})
+    plan["models"] = [{"model": "claude-sonnet-4", "upstream_id": "up_1"}]
+    sections["token_plan"] = plan
+    controller = DesktopController(FakeDataSource(sections, source="test"))
+    result = controller.action("agent.copy_prompt")
+    assert result.ok and result.payload == vw.agent_prompt_for(controller.snapshot)
+    assert "model=claude-sonnet-4" in result.payload

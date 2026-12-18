@@ -37,9 +37,12 @@ pytest.importorskip("tkinter")
 
 #: 审计口径的 ``Action(...)`` 调用点唯一 key（DEV-HO-20261201-01 附录 A.6 / raw/10）。
 #: 0.7.1 = 0.6.9 的 44 个 + 0.7.0 token plan 五步向导的 11 个（confirm/step/auto_report 等）。
+#: 0.7.8：+ ``token_plan.step_1..5`` / ``open_price_drawer`` / ``stop_share`` /
+#: ``test_connectivity_inline`` / ``yield.tier`` / ``yield.control_console`` 等（#4/#10）。
 EXPECTED_ACTION_CALL_KEYS = 72
-#: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 62 个。
-#: 0.7.8：+1 ``agent.copy_prompt``（A2 提示词回流，CR-20261208）；+1 ``receipts.refresh``（#9）。
+#: ``Action(...)`` + ``copy_action(...)`` 全部可点动作 key（含 6 个复制动作：
+#: access/account×3/bench/logs）。0.7.8：+1 ``agent.copy_prompt``（A2 提示词回流，
+#: CR-20261208）；+1 ``receipts.refresh``（#9）；其余见上 = 78。
 EXPECTED_TOTAL_KEYS = 78
 
 #: 有 controller handler、但 views 里**没有动作入口**的键（审计 2026-12-13 P3）。
@@ -185,11 +188,49 @@ def _entry_keys() -> set[str]:
     return keys
 
 
+def _view_actions(view: Any) -> list[Action]:
+    """一个视图里**所有**可点动作：动作条 + 行级动作 + 字段行内按钮 + 步骤 tab。
+
+    0.7.8（#4/#10）起动作入口不只在动作条上：
+      * ``Row.actions`` —— 第 4 步模型行「设置三价 / 停止共享」、档位卡「切到 全速」；
+      * ``Field.inline_action`` —— 第 2 步密钥行内「测试联通性」；
+      * ``StepTab.action`` —— 顶部步骤条「① 绑定电脑 … ⑤ 开始共享」（字符串键，包成 Action 点）。
+    """
+    actions: list[Action] = list(view.actions)
+    for table in ((view.table,) + tuple(view.tables)):
+        if table is None:
+            continue
+        for row in table.rows:
+            actions.extend(row.actions)
+    for field in view.fields:
+        if field.inline_action is not None:
+            actions.append(field.inline_action)
+    static_keys = set(_static_action_keys())
+    for step in view.steps:
+        # 只收 Action(...) 字面量清单里的 tab 键（① … ⑤）；「⑥ 贡献显示」是 #5 的动态入口，
+        # 不在静态 Action 清单里（由 ``_contrib_actions`` 的 7 态动作覆盖第 6 屏）。
+        if step.action and step.action in static_keys:
+            actions.append(Action(step.action, step.label))
+    return actions
+
+
 def _all_demo_actions() -> list[Action]:
     actions: list[Action] = []
     for view in build_views(app_mod.demo_snapshot()).values():
-        actions.extend(view.actions)
+        actions.extend(_view_actions(view))
     return actions
+
+
+def _yield_control_off_actions() -> list[Action]:
+    """#10（0.7.8）：接单控制开关关/过期时才有的「去网页端打开控制开关 ↗」。
+
+    demo 快照的开关是开的（看不到这个键）→ 补一份 ``control_enabled=False`` 的变体。
+    """
+    sections = dict(app_mod.demo_snapshot().sections)
+    data = dict(sections.get("yield") or {})
+    data["control_enabled"] = False
+    sections["yield"] = data
+    return _view_actions(build_view("yield", Snapshot(sections=sections)))
 
 
 def _onboarding_actions() -> list[Action]:
@@ -218,7 +259,24 @@ def _token_plan_state_actions() -> list[Action]:
         plan["auto_report"] = {"enabled": auto,
                                "text": "已开启持续共享" if auto else "未开启持续共享"}
         sections["token_plan"] = plan
-        actions.extend(build_view("token_plan", Snapshot(sections=sections)).actions)
+        actions.extend(_view_actions(build_view("token_plan", Snapshot(sections=sections))))
+    # #4（0.7.8）：第 2 步密钥行内「测试联通性」、第 4 步模型行「设置三价 / 停止共享」
+    # 只在这两屏出现（demo 快照没有 ui_v2 步骤，看不到）。
+    for step in (2, 4):
+        sections = dict(base)
+        plan = dict(sections.get("token_plan") or {})
+        plan.update({
+            "ui_v2": True, "step": step, "step_explicit": True, "confirm_open": False,
+            "models": [{"model": "claude-opus-5", "upstream_id": "up_1",
+                        "canonical": "claude-opus-5", "enabled": True,
+                        "announceable": True}],
+            "bids": {"rows": {"claude-opus-5": {"min_price": "2.00"}},
+                     "vectors": {"claude-opus-5": {"price_in_cache_miss": "2.00",
+                                                   "price_in_cache_hit": "0.20",
+                                                   "price_out": "8.00"}}},
+        })
+        sections["token_plan"] = plan
+        actions.extend(_view_actions(build_view("token_plan", Snapshot(sections=sections))))
     return actions
 
 
@@ -249,7 +307,7 @@ def _contrib_actions() -> list[Action]:
         sections["token_plan"] = plan
         if state == "offline":
             sections["status"] = {"state": "stopped", "accepting": False}
-        actions.extend(build_view("token_plan", Snapshot(sections=sections)).actions)
+        actions.extend(_view_actions(build_view("token_plan", Snapshot(sections=sections))))
     return actions
 
 
@@ -378,7 +436,8 @@ def test_every_action_key_is_clicked_and_never_silent(tmp_path):
     try:
         catalog = _unique([*_all_demo_actions(), *_onboarding_actions(),
                            *_token_plan_state_actions(), *_contrib_actions(),
-                           *_update_actions(), *_EXTRA_ACTIONS])
+                           *_yield_control_off_actions(), *_update_actions(),
+                           *_EXTRA_ACTIONS])
         expected = set(_static_action_keys())
         assert set(catalog) == expected, (
             "click smoke 覆盖的键与 views.py 静态清单不一致；缺="

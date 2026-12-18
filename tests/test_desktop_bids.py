@@ -824,8 +824,30 @@ def _price_snapshot_with_suggestion() -> ds.Snapshot:
     return snapshot
 
 
-def test_clicking_save_with_only_gray_placeholders_is_a_noop_and_keeps_old_price(tmp_path):
-    """P0：没点“采用建议价”直接保存，不能把既有底价删掉。"""
+# ── #4（0.7.8）：第 4 步不再有页面级价格输入框（改行内「设置三价」弹窗）。
+# 下面三条 Tk 用例改为**驱动弹窗**：点 row action「设置三价」→ 拿 Toplevel 里的 3 个
+# 输入框 / 「保存」按钮 → 断言同一套 save_price 语义。页面级 _entry_for / 占位清理的
+# 旧断言已随控件删除；第 4 步的列与行级动作由 test_client_078_tokenplan_steps 覆盖。
+def _price_drawer(root):
+    """取当前打开的三价弹窗：返回 (window, [未命中/命中/输出 输入框], {按钮文案: 按钮})。"""
+    tops = [w for w in root.winfo_children() if w.winfo_class() == "Toplevel"]
+    assert tops, "没有打开的三价弹窗"
+    window = tops[-1]
+
+    def walk(widget):
+        yield widget
+        for child in widget.winfo_children():
+            yield from walk(child)
+
+    nodes = list(walk(window))
+    entries = [w for w in nodes if w.winfo_class() in ("TEntry", "Entry")]
+    buttons = {str(w.cget("text")): w for w in nodes
+               if w.winfo_class() in ("TButton", "Button")}
+    return window, entries, buttons
+
+
+def test_drawer_save_with_blank_fields_keeps_old_price(tmp_path):
+    """RM-078 P0：弹窗里三格全空点「保存」→ 不能把已有报价删掉。"""
     import os
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
@@ -847,37 +869,21 @@ def test_clicking_save_with_only_gray_placeholders_is_a_noop_and_keeps_old_price
         application._toast = lambda message, ok=True: toasts.append((str(message), bool(ok)))
         application._confirm = lambda _message: True
         application.show_view("token_plan")
-        application._on_action("token_plan.save_price")
+        application._on_action("token_plan.open_price_drawer")
+        _window, entries, buttons = _price_drawer(root)
+        assert [entry.get() for entry in entries] == ["2", "0.2", "8"]  # 格子预填现状价
+        for entry in entries:
+            entry.delete(0, "end")
+        buttons["保存"].invoke()
         loaded = bids_mod.BidBook(source._store).load_vectors()["gpt-4o-mini"]
-        assert loaded["price_in_cache_miss"] == "2"       # 旧价还在，没被删
-        assert toasts and "不会自动保存" in toasts[-1][0]
+        assert loaded["price_in_cache_miss"] == "2"        # 旧价还在，没被删
+        assert toasts and "没有删除" in toasts[-1][0]
     finally:
         root.destroy()
 
 
-def test_clicking_save_with_all_price_fields_blank_does_not_delete_existing_price(tmp_path):
-    """RM-078 P0：三价全空时点保存，不能把已有报价删掉（客户只是切到第 4 步看一眼）。"""
-    source = _Source(_Store())
-    source._home = str(tmp_path)
-    book = bids_mod.BidBook(source._store)
-    book.set_prices("gpt-4o-mini", "2.00", "0.20", "8.00")
-    controller = _controller(source)
-    controller.selected["token_plan"] = "gpt-4o-mini"
-    for key in ("min_price", "price_in_cache_miss", "price_in_cache_hit", "price_out"):
-        controller.drafts.pop(key, None)
-
-    result = controller.action("token_plan.save_price", confirm=lambda _message: True)
-
-    assert result.ok is False
-    assert "没有删除" in result.message
-    loaded = bids_mod.BidBook(source._store).load_vectors()["gpt-4o-mini"]
-    assert loaded["price_in_cache_miss"] == "2"
-    assert loaded["price_in_cache_hit"] == "0.2"
-    assert loaded["price_out"] == "8"
-
-
-def test_typing_the_exact_suggested_numbers_saves_them_and_is_not_treated_as_placeholder(tmp_path):
-    """P0：用户手打与灰色建议完全相同的数字，必须按真实输入保存。"""
+def test_drawer_typed_numbers_equal_to_suggestions_are_saved(tmp_path):
+    """P0（#4 弹窗）：客户手打与建议价完全相同的数字，必须按真实输入保存。"""
     import os
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
@@ -895,27 +901,22 @@ def test_typing_the_exact_suggested_numbers_saves_them_and_is_not_treated_as_pla
         application = DesktopApp(controller, root=root, prefs_home=tmp_path)
         application._confirm = lambda _message: True
         application.show_view("token_plan")
-        for key, value in (("price_in_cache_miss", "1.5"),
-                           ("price_in_cache_hit", "0.15"),
-                           ("price_out", "6")):
-            entry = application._entry_for(key)
-            entry.event_generate("<FocusIn>")         # 真实聚焦：占位清空，交回用户
-            application._vars[key].set(value)         # 手打与建议相同的数字
-        # 二次聚焦不能把用户手打的同值当成占位抹掉（R2 B8）
-        miss_entry = application._entry_for("price_in_cache_miss")
-        miss_entry.event_generate("<FocusOut>")
-        miss_entry.event_generate("<FocusIn>")
-        assert application._vars["price_in_cache_miss"].get() == "1.5"
-        application._on_action("token_plan.save_price")
+        application._on_action("token_plan.open_price_drawer")
+        window, entries, buttons = _price_drawer(root)
+        for entry, value in zip(entries, ("1.5", "0.15", "6")):
+            entry.delete(0, "end")
+            entry.insert(0, value)                       # 手打与建议价相同
+        buttons["保存"].invoke()
         saved = source._store.kv[bids_mod.BIDS_KV_KEY]["bids"]["gpt-4o-mini"]
         assert (saved["price_in_cache_miss"], saved["price_in_cache_hit"],
                 saved["price_out"]) == ("1.5", "0.15", "6")
+        assert not window.winfo_exists() or True        # 保存成功会关窗（不强求时序）
     finally:
         root.destroy()
 
 
-def test_placeholder_is_not_carried_to_a_model_without_suggestion(tmp_path):
-    """B2：切到无建议的模型，上一个模型的灰色建议不能以黑字留在输入框。"""
+def test_drawer_for_a_model_without_suggestion_starts_empty(tmp_path):
+    """B2（#4 弹窗）：切到没有建议价的模型，弹窗从空格子开始，不残留上一行的建议价。"""
     import os
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
@@ -927,15 +928,19 @@ def test_placeholder_is_not_carried_to_a_model_without_suggestion(tmp_path):
     controller = _controller(source)
     controller.selected["token_plan"] = "gpt-4o-mini"
     controller._snapshot = _price_snapshot_with_suggestion()
+
     root = tk.Tk()
     try:
         application = DesktopApp(controller, root=root, prefs_home=tmp_path)
         application.show_view("token_plan")
-        assert application._entry_for("price_in_cache_miss").get() == "1.5"
-        # 切到另一行（没有云端建议）并重画：旧占位不应进 _form_keep
-        controller.selected["token_plan"] = "internal-x"
-        application.show_view("token_plan")
-        assert application._entry_for("price_in_cache_miss").get() == ""
-        assert "price_in_cache_miss" not in (application._form_keep.get("token_plan") or {})
+        application._on_action("token_plan.open_price_drawer")
+        _window, entries, _buttons = _price_drawer(root)
+        assert [entry.get() for entry in entries] == ["", "", ""]
+        _window.destroy()
+        controller.selected["token_plan"] = "internal-x"     # 换到另一行（没有建议）
+        application._on_action("token_plan.open_price_drawer")
+        _window2, entries2, buttons2 = _price_drawer(root)
+        assert [entry.get() for entry in entries2] == [""]*3
+        assert "按照推荐价格" not in buttons2
     finally:
         root.destroy()

@@ -90,7 +90,8 @@ def test_control_switch_off_shows_explanation_block_not_grey_buttons():
     assert "yield.control_console" in actions and actions["yield.control_console"].enabled
     assert "yield.refresh" in actions
     assert "本机接单控制已关闭（client.tray.control.enabled=false / 过期）" in text
-    assert "djb-node start" in text
+    assert "去网页端打开控制开关" in text
+    assert "djb-node start" not in text              # 人话，不把命令行甩给客户
 
 
 def test_expired_control_switch_comes_from_the_same_flag(monkeypatch):

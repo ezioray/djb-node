@@ -219,6 +219,50 @@ def test_empty_receipts_do_not_pretend_zero_calls():
     assert "还没调用" in view.table.empty
 
 
+# ── 1b. 状态边界（rev-node 复核 P2）
+def test_zero_models_lands_on_gated_not_sharing():
+    """没有模型（可公告 = 0）→ 门控中；不许写「正在共享」。"""
+    view = _view(contrib=_contrib(), models=[])
+    assert view.cards[0].value == "门控中"
+    assert "正在共享" not in view.notes[0]
+    assert "还没有模型" in view.notes[0]
+    assert _by_key(view)["token_plan.contrib.goto_probe"].label == "去看探针"
+
+
+def test_paused_status_always_lands_on_paused_even_when_auto_paused():
+    """status 说 paused（自动暂停、reason 不是 user_paused）也归「已暂停」，不落离线。"""
+    view = _view(contrib=_contrib(),
+                 status={"state": "paused", "accepting": False, "reason": "thermal"})
+    assert view.cards[0].value == "已暂停"
+    assert "thermal" in view.notes[0]
+    assert "已暂停接单（thermal）" in view.notes[0]
+
+
+def test_settled_flag_needs_a_positive_amount():
+    def _meta(settled):
+        sections = dict(_snap(contrib=_contrib()).sections)
+        earnings = dict(sections.get("earnings") or {})
+        earnings["settled"] = settled
+        sections["earnings"] = earnings
+        view = vw.build_view("token_plan", Snapshot(sections))
+        return {card.title: card for card in view.cards}["今日收益"].meta
+
+    assert "已结算" in _meta("4.32")
+    assert "以结算页为准" in _meta("0.00")
+    assert "已结算" not in _meta("0.00")
+    assert "以结算页为准" in _meta("0")
+    assert "以结算页为准" in _meta("not-a-number")
+
+
+def test_receipt_time_column_accepts_issued_at():
+    now = datetime.now().astimezone()
+    rows = [{"receipt_id": "rcpt-ia", "issued_at": _iso(now - timedelta(seconds=30)),
+             "tokens": 100, "state": "accepted", "model": "claude-sonnet-4"}]
+    view = _view(contrib=_contrib(), receipts_rows=rows)
+    assert view.table.rows[0].key == "rcpt-ia"
+    assert view.table.rows[0].cells[0] != "—"        # 时间列读 issued_at，不是「—」
+
+
 # ───────────────────────────────────────────────── 4. 实时调用清单
 def test_receipt_table_lists_latest_twenty_newest_first():
     now = datetime.now().astimezone()
@@ -249,6 +293,13 @@ def test_notes_explain_share_summary_and_honest_stop():
     assert "停止共享" in text and "不续期" in text
     # 「停止共享 = 撤回报价」不能撒谎：契约没有立即撤回接口，说明写「到期自动撤下」
     assert "到期自动撤下" in text
+
+
+def test_notes_say_pause_stop_flags_are_session_only():
+    """rev-node 复核 P2：本地「已暂停 / 已停止」标记只在本次会话内，不谎称永久记住。"""
+    view = _view(contrib=_contrib())
+    assert "本次会话内" in view.plain_text()
+    assert "重启客户端后按本机服务的实际状态重判" in view.plain_text()
 
 
 def test_auto_toggle_label_reflects_current_state():

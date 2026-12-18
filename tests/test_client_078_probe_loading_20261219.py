@@ -122,6 +122,72 @@ def test_probe_action_marks_progress_immediately_on_async_channel():
                                          "current": ""}
 
 
+# ── 2b. 进度不能永久卡在 probing（rev-node 复核 P1）
+def test_upstream_list_failure_never_leaves_progress_in_probing():
+    """``upstream list`` 失败：早退但进度不是 probing（否则按钮永远「⟳ 探测中…」）。"""
+    from djb_node.desktop.datasource import ProviderError
+
+    def failing(_argv):
+        raise ProviderError("cli 不可用")
+
+    controller = DesktopController(FakeDataSource({"status": {}}), cli=failing)
+    controller.probe_progress = {"state": "probing", "done": 0, "total": 0, "current": ""}
+    result = controller.run_probe()
+    assert result.ok is False and "探测未开始" in result.message
+    assert (controller.probe_progress or {}).get("state") != "probing"
+
+
+def test_cli_missing_never_leaves_progress_in_probing():
+    controller = DesktopController(FakeDataSource({"status": {}}), cli=None)
+    controller.probe_progress = {"state": "probing", "done": 0, "total": 0, "current": ""}
+    result = controller.run_probe()
+    assert result.ok is False
+    assert (controller.probe_progress or {}).get("state") != "probing"
+
+
+def test_worker_finishing_inside_the_hook_is_not_overwritten_by_the_main_thread():
+    """hook() 内 worker 同步跑完（没有上游 → 提前 return）：主线程不得再写回 probing。"""
+    controller = DesktopController(FakeDataSource({"status": {}}),
+                                   cli=_Cli(listing={"upstreams": []}, probes={}))
+
+    def hook():
+        controller.run_probe()          # worker 在 hook() 返回前就跑完了
+        return True
+
+    controller.probe_via = hook
+    result = controller.action("probe.run")
+    assert result.payload == {"state": "probing"}
+    assert controller.probe_progress is None        # 不能被主线程盖回「探测中」
+
+
+def test_worker_finishing_inside_the_hook_keeps_the_done_progress():
+    controller = DesktopController(FakeDataSource({"status": {}}),
+                                   cli=_Cli(listing={"upstreams": [{"id": "u1"}]},
+                                            probes={"u1": {"model_checks": [{"ok": True}]}}))
+
+    def hook():
+        controller.run_probe()
+        return True
+
+    controller.probe_via = hook
+    controller.action("probe.run")
+    assert controller.probe_progress["state"] == "done"
+    assert controller.probe_progress["verified"] == 1
+
+
+def test_apply_probe_clears_a_leftover_probing_progress():
+    """app 侧兜底：worker 已回报结果，但进度还残留 probing → ``_apply_probe`` 清掉。"""
+    app = object.__new__(DesktopApp)
+    calls: list[str] = []
+    app._controller = SimpleNamespace(probe_progress={"state": "probing", "done": 0,
+                                                       "total": 0, "current": ""})
+    app._toast = lambda *a, **k: calls.append("toast")    # noqa: SLF001
+    app._request_refresh_async = lambda *a, **k: calls.append("refresh")  # noqa: SLF001
+    DesktopApp._apply_probe(app, SimpleNamespace(message="探测完成", ok=True), None)
+    assert app._controller.probe_progress is None
+    assert calls == ["toast", "refresh"]
+
+
 # ── 3. 进行中的页面：按钮 / 进度条 / 当前行
 def test_probing_view_disables_button_and_shows_progress_card():
     rows = [_row(upstream_id="u1", model="m-1"), _row(upstream_id="u2", model="m-2")]

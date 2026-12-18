@@ -231,3 +231,51 @@ def test_snapshot_injects_receipt_filter_into_view():
     text = controller.current().plain_text()
     assert "共 1 条 · 符合 0 条" in text
     assert "没有符合筛选的收据" in text
+
+
+# ─────────────────────────────────────── 设计 09：云端取不到 → 读上次缓存 + 黄条
+class _FailingCloud(CountingCloud):
+    """云端先成功一次，之后超时/离线（ProviderError）。"""
+
+    fail = False
+
+    def fetch(self, kind):
+        if kind == "receipts" and self.fail:
+            from djb_node.desktop.datasource import ProviderError
+            self.calls += 1
+            raise ProviderError("云端超时")
+        return super().fetch(kind)
+
+
+def test_stale_cache_serves_rows_and_marks_itself_stale_when_cloud_fails(monkeypatch):
+    monkeypatch.setenv("DJB_FLAG_CLIENT_SNAPSHOT_CACHE", "true")
+    now = [1_000_000.0]
+    cloud = _FailingCloud([_row("r1")])
+    source = LocalDataSource(home="/tmp/djb-rcpt-filter-test", cloud=cloud,
+                             runner=lambda argv: {}, facts=lambda: {}, which=lambda name: None,
+                             bench=lambda **kw: {}, store_factory=lambda path: FakeStore(),
+                             clock=lambda: now[0])
+    first = source._receipts()
+    assert first["cache"]["cached"] is False and cloud.calls == 1
+    now[0] += 120                                  # TTL 已过 → 本来要重新拉
+    cloud.fail = True
+    stale = source._receipts()
+    assert cloud.calls == 2                        # 真的去拉过（失败了）
+    assert stale["cache"]["stale"] is True
+    assert stale["cache"]["fetched_at"]
+    assert stale["cache"]["reason"] == "云端超时"
+    assert [row["receipt_id"] for row in stale["rows"]] == ["r1"]
+    assert "云端收据暂不可用" in stale["note"]
+
+
+def test_receipts_view_shows_an_amber_stale_cache_banner():
+    rows = [_row("r1")]
+    cached = {"rows": rows, "note": "云端收据暂不可用：云端超时", "origin": "cloud",
+              "cache": {"fetched_at": "12:03", "age_s": 120, "ttl_s": 60,
+                        "cached": True, "stale": True, "reason": "云端超时"}}
+    view = vw._receipts(ds.Snapshot({"receipts": cached}))
+    banner = [text for text in view.unavailable if "缓存" in text]
+    assert banner and "12:03" in banner[0] and "云端超时" in banner[0]
+    text = view.plain_text()
+    assert "显示 12:03 的缓存" in text
+    assert "数据来自 12:03 缓存" not in text       # 不是「60 秒后过期」的正常缓存态

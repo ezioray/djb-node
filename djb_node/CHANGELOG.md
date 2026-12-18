@@ -27,7 +27,8 @@
   `facts.service_fee_percent`（15%）。
 - **#6 Token Plan 向导**同 #4 改动面（第 3 步模型清单一屏、不再整表）。
 - **#8 探针**：点「立即探测」后按钮 200 ms 内变「◌ 探测中… N / M」+ 进度条 + 行内「探测
-  中…」；`http_503/502/504` 归一为「上游 503（对方服务暂时不可用，稍后重试）」+ 行内重试。
+  中…」；`http_503/502/504` 归一为「上游 503（对方服务暂时不可用，稍后重试）」；重试入口
+  是同一颗「立即探测（全部上游）」（设计 08 的逐行「重试」按钮本版未做）。
 - **#9 收据**：五个本机筛选（时间 / 状态 / 本机校验 / 模型 / 搜索）+ 60 秒缓存（TTL 内
   不重复打云端 `list_receipts`）+「刷新」强制重拉 + 缓存时间标注。
 - **#10 接单**：「点即切」三档卡（点击即切换，不再先选后点）；顶部状态行；开关被关/过期
@@ -37,7 +38,8 @@
   不再 401 到重启）。
 - **#2/#3 绑定码统一 v2**：一律叫「绑定码」（8 位 `XXXX-XXXX` 显示）+ 剩余时间 / 退避 /
   成功前不失效。
-- **测试**：新增 `tests/test_client_078_{tokenplan_steps,contrib,d2,agent_a2}_20261219.py`；
+- **测试**：新增 `tests/test_client_078_{tokenplan_steps,contrib,d2,agent_a2,bind_unified,`
+  `probe_loading,receipts_filter,yield_cards}_20261219.py`（8 个）；
   `test_desktop_click_smoke.py` 动作键 78 / Action 72；`test_client_074_20261215.py` 版本
   断言 → 0.7.8。
 

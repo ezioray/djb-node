@@ -2133,6 +2133,11 @@ class DesktopApp:
 
     def _apply_probe(self, result: Any, error: BaseException | None,
                      sections: Any = None) -> None:
+        # 兜底（rev-node 复核 P1）：worker 已结束但进度还残留 ``probing``（早退分支 /
+        # 异常）→ 清掉，按钮回到「立即探测」，不留「⟳ 探测中…」卡死。
+        progress = getattr(self._controller, "probe_progress", None)
+        if isinstance(progress, Mapping) and str(progress.get("state") or "") == "probing":
+            self._controller.probe_progress = None
         if error is not None:
             self._toast("探测失败（" + type(error).__name__ + "）：" + str(error)[:120], ok=False)
         elif result is None:

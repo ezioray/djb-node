@@ -194,10 +194,13 @@ def test_narrow_rows_are_compact_but_detail_keeps_full_text(tmp_path):
     try:
         tree = app._tree                             # noqa: SLF001 - 断言用
         first = tree.get_children()[0]
+        # 0.7.8 / #9：收据表加了「模型」列（模型筛选要用）→ 按列名找「状态」列，不写死下标。
+        columns = list(tree["columns"])
+        state_index = columns.index("状态")
         compact = tree.item(first, "values")
-        assert "46001" in compact[3] and "收据签名不匹配" not in compact[3]
+        assert "46001" in compact[state_index] and "收据签名不匹配" not in compact[state_index]
         full = app._row_cells[first]                 # noqa: SLF001 - 断言用
-        assert "收据签名不匹配" in full[3]
+        assert "收据签名不匹配" in full[state_index]
         tree.selection_set(first)
         root.update()
         texts = [w.cget("text") for frame in app._detail.winfo_children()  # noqa: SLF001
