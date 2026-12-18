@@ -1179,7 +1179,7 @@ class DesktopController:
             return ActionResult(flow_mod.NOT_OPEN_TEXT + "（" + (flow.reason or "云端没有响应")
                                 + "）", ok=False, payload=flow.as_dict())
         text = {"denied": "这次绑定被拒绝（网页端点的是拒绝）",
-                "expired": flow.reason or "设备码已过期"}.get(
+                "expired": flow.reason or "绑定码已过期"}.get(
                     flow.state, "还没在网页确认（" + flow.user_code + "）")
         hint = ("；" + flow.hint) if flow.hint else ""
         return ActionResult(text + hint + "（本次未绑定）", ok=False, payload=flow.as_dict())
@@ -1204,14 +1204,14 @@ class DesktopController:
         if not self.device_flow_enabled():
             # RC15-039 #11：以前甩半条 CLI（`djb auth --bind`）当解决方案——客户没有终端
             # 在手边，也没有「绑定码」参数。界面内本来就有这条动作，直接指过去。
-            return ActionResult("设备码绑定开关关闭（client.binding.device_flow.enabled）："
+            return ActionResult("自动绑定开关关闭（client.binding.device_flow.enabled）："
                                 "改用界面里的「手输绑定码」：在网页端生成绑定码，"
                                 "回到这一页点「手输绑定码」把码粘进去。", ok=False)
         hook = self.device_via
         if hook is not None:
             try:
                 if hook(None):
-                    return ActionResult("正在向云端申请设备码…（可以继续操作）", effect="refresh")
+                    return ActionResult("正在向云端申请绑定码…（可以继续操作）", effect="refresh")
             except Exception:
                 pass                                   # 通道坏了：退回同步，别把动作打崩
         return self.run_device_flow()
@@ -1252,15 +1252,15 @@ class DesktopController:
         if not url:
             return ActionResult("还没有确认链接：先点「在浏览器确认绑定」", ok=False)
         return ActionResult("已复制一键确认链接（打开后点「确认绑定」即可，"
-                            "短码 " + format_short_code(getattr(flow, "user_code", "")) + "）",
+                            "绑定码 " + format_short_code(getattr(flow, "user_code", "")) + "）",
                             effect="copy", payload=url)
 
-    # ── R2.1 ②：绑定短码可复制（短码**只用于绑定**，一次性 + 10 分钟）
+    # ── R2.1 ②：绑定码可复制（绑定码**只用于绑定**，一次性 + 10 分钟）
     def _act_account_copy_short_code(self, *, confirm=None) -> ActionResult:
-        """把当前绑定短码交给剪贴板（``effect="copy"``）；没有短码就说下一步。
+        """把当前绑定码交给剪贴板（``effect="copy"``）；没有绑定码就说下一步。
 
-        短码来自设备流程（``device_flow.user_code``，云端契约 ``^[A-Z2-9]{8}$``）。
-        已经绑定完成 / 短码过期时**不复制旧码**——旧码粘到网页端只会报「无效」，客户
+        绑定码来自设备流程（``device_flow.user_code``，云端契约 ``^[A-Z2-9]{8}$``）。
+        已经绑定完成 / 绑定码过期时**不复制旧码**——旧码粘到网页端只会报「无效」，客户
         会以为客户端坏了；这里如实说「重新生成一个」。
         """
         from .views import format_short_code
@@ -1268,13 +1268,13 @@ class DesktopController:
         flow = self.device_flow
         code = format_short_code(getattr(flow, "user_code", ""))
         if not code or not str(getattr(flow, "user_code", "") or "").strip():
-            return ActionResult("还没有绑定短码：点「在浏览器确认绑定」生成一个"
-                               "（短码一次性、10 分钟有效）", ok=False)
+            return ActionResult("还没有绑定码：点「在浏览器确认绑定」生成一个"
+                               "（绑定码一次性、10 分钟有效）", ok=False)
         state = str(getattr(flow, "state", "") or "")
         if state in ("approved", "bound"):
-            return ActionResult("这台的绑定已经完成，短码已失效：不用再复制"
+            return ActionResult("这台的绑定已经完成，绑定码已失效：不用再复制"
                                "（要绑另一台电脑就在那台上重新生成）", ok=False)
-        return ActionResult("已复制绑定短码 " + code + "（10 分钟内一次性，只用于绑定）",
+        return ActionResult("已复制绑定码 " + code + "（10 分钟内一次性，只用于绑定）",
                             effect="copy", payload=code)
 
     # ── RC14 B 首次引导（应用内面板，不是模态；每步都能跳）

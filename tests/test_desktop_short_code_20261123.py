@@ -110,7 +110,7 @@ def test_account_shows_formatted_short_code_and_a_copy_action():
     snapshot = _node_snapshot(bound=False)
     view = vw.build_view("account", snapshot)
     field = next(item for item in view.fields if item.key == "device_state")
-    assert field.label == "绑定短码" and "8F3K-2P9Q" in field.value
+    assert field.label == "绑定码" and "8F3K-2P9Q" in field.value
     assert "只用于绑定" in field.hint
     copy = next(item for item in view.actions if item.key == "account.copy_short_code")
     assert copy.label.startswith("复制") and copy.enabled is True

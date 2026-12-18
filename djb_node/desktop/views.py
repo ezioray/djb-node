@@ -3095,12 +3095,12 @@ _SHORT_CODE_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ23456789")
 
 def copy_action(key: str, what: str, *, enabled: bool = True, reason: str = "",
                 group: str = "", primary: bool = False) -> Action:
-    """**统一复制组件**（R2.1 ④）：短码 / 链接 / 地址 / 密钥 都走这一个入口。
+    """**统一复制组件**（R2.1 ④）：绑定码 / 链接 / 地址 / 密钥 都走这一个入口。
 
     复制这条路以前四页各写一遍按钮：文案有的叫「复制」有的叫「…到剪贴板」，禁用态有的
     有原因有的空白，反馈只活在状态栏。现在统一三件事：
 
-    * 文案固定 ``复制 + what``（what 是**客户认得的那个东西**，如「绑定短码」）；
+    * 文案固定 ``复制 + what``（what 是**客户认得的那个东西**，如「绑定码」）；
     * 禁用必须给 ``reason``（说不出为什么能点/不能点，等于让客户猜）；
     * 成败反馈由 app 的 ``copy_text`` 统一 toast（成功「已复制 …」，失败说剪贴板被占）。
     """
@@ -3109,10 +3109,11 @@ def copy_action(key: str, what: str, *, enabled: bool = True, reason: str = "",
 
 
 def format_short_code(code: object) -> str:
-    """8 位绑定短码 → ``XXXX-XXXX``（去分隔符 / 转大写；不是 8 位就原样返回）。
+    """8 位绑定码 → ``XXXX-XXXX``（去分隔符 / 转大写；不是 8 位就原样返回）。
 
-    短码**只用于绑定**（owner D1）：它是一次性的、10 分钟过期，当「节点号」用会误导客户
-    以为可以长期对外报这个号。这里只负责显示口径，不判断有效性（有效性在 device_flow 里）。
+    绑定码**只用于绑定**（owner D1 / CHG-20261219-02 §17.3）：它是一次性的、10 分钟过期，
+    当「节点号」用会误导客户以为可以长期对外报这个号。这里只负责显示口径，不判断有效性
+    （有效性在 device_flow 里）。
     """
     text = str(code or "").strip().upper().replace("-", "").replace(" ", "")
     if len(text) != SHORT_CODE_LEN or any(ch not in _SHORT_CODE_ALPHABET for ch in text):
@@ -3361,24 +3362,37 @@ def _account(snapshot: Snapshot) -> View:
         from .. import device_flow as flow_mod
 
         state_text = flow_mod.STATE_TEXT.get(device_state, device_state)
-        # R2.1 ②：短码按契约显示成 XXXX-XXXX（原来是 8 位连写，客户照着念会错位），
-        # 并在旁边给「复制绑定短码」——短码只用于绑定，绑定完成后不再显示（owner D1）。
+        # R2.1 ② + §17.3（0.7.8）：绑定码按契约显示成 XXXX-XXXX（原来是 8 位连写，客户照着
+        # 念会错位），并在旁边给「复制绑定码」——统一叫「绑定码」（不再叫「短码/设备码」），
+        # 绑定完成后不再显示（owner D1）；等待态显示剩余时间与 5/15/30 s 退避。
         short_code = format_short_code(device.get("user_code"))
         link = str(device.get("confirm_url") or device.get("verify_url") or "")
+        remaining = ""
+        if device_state == "pending":
+            try:
+                left = int(device.get("expires_in") or 0) - int(device.get("elapsed_s") or 0)
+            except (TypeError, ValueError):
+                left = 0
+            if left > 0:
+                remaining = "还剩 %d:%02d" % (left // 60, left % 60)
         detail = "｜".join(item for item in (
             short_code,
+            remaining,
             "在已打开的网页点「确认绑定」" if device_state == "pending" and link else "",
-            "等待第 " + str(device.get("attempts") or 0) + " 次确认" if device_state == "pending" else "",
+            ("等待第 " + str(device.get("attempts") or 0) + " 次确认（5/15/30 s 退避）"
+             if device_state == "pending" else ""),
             str(device.get("reason") or "")) if item)
-        fields.append(Field("绑定短码", detail or "未申请", key="device_state",
+        fields.append(Field("绑定码", detail or "未申请", key="device_state",
                             group=GROUP_BIND,
                             hint=(("打开 " + (link or "确认链接")
                                    + " 并在网页里点「确认绑定」；本机每 5/15/30 秒自动问一次，"
-                                   "10 分钟停（短码只用于绑定，一次性）")
+                                   "10 分钟停（绑定码只用于绑定，一次性；成功前不失效，"
+                                   "成功后这个码作废）")
                                   if device_state == "pending" else
                                   "状态：" + state_text + "（"
                                   + (str(device.get("hint") or "") or "点左边按钮开始") + "）"
-                                  + "；短码只用于绑定，10 分钟内一次性")))
+                                  + "；绑定码只用于绑定，10 分钟内一次性"
+                                  + "；成功前不失效（可重试），成功后这个码作废")))
     fields.append(Field("会话", "本机窗口", key="session", hint="关闭窗口不会退出登录",
                         group=GROUP_IDENTITY))
     actions: list[Action] = list(actions_payout)
@@ -3394,7 +3408,7 @@ def _account(snapshot: Snapshot) -> View:
         if device_state == "pending":
             actions.append(Action("account.bind_device_cancel", "停止等待", group=GROUP_BIND))
             if short_code:
-                actions.append(copy_action("account.copy_short_code", "绑定短码",
+                actions.append(copy_action("account.copy_short_code", "绑定码",
                                            group=GROUP_BIND))
             if device.get("confirm_url") or device.get("verify_url"):
                 actions.append(copy_action("account.copy_verify_url", "一键确认链接",

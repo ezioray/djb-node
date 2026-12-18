@@ -73,7 +73,7 @@ _EXTRA_ACTIONS = (
     Action("account.open_web", "打开网页端"),
     Action("account.recover_open_web", "到网页端解绑后重新绑定"),
     Action("account.rerun_onboarding", "重新运行首次引导"),
-    Action("account.copy_short_code", "复制绑定短码"),
+    Action("account.copy_short_code", "复制绑定码"),
     Action("account.copy_verify_url", "复制验证链接"),
     # 清退态才出现的入口（demo 快照不是清退态）：nav="access"，点下去换页
     Action("token_plan.goto_access_reset", "去接入配置重新注册（清退恢复）", nav="access"),

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""设备码自动绑定（RC14 C）：客户端不必再手抄绑定码。
+"""绑定码自动绑定（RC14 C）：客户端不必再手抄绑定码。
 
 协议（lead 2026-11-14 给定，与 40-UX-DESIGN §3.5 一致；客户端**不自造字段**）：
 
@@ -47,7 +47,7 @@ class DeviceFlow:
     state: str = "idle"
     user_code: str = ""
     verify_url: str = ""
-    #: 带短码的一键确认链接（云端 additive 字段 ``verification_uri_complete``；
+    #: 带绑定码的一键确认链接（云端 additive 字段 ``verification_uri_complete``；
     #: 旧云端没有该字段时由 verify_url + ``?user_code=`` 在本机补出）。
     confirm_url: str = ""
     device_code: str = ""
@@ -111,7 +111,7 @@ def parse_start(payload: Mapping[str, Any], *, base_url: object = "") -> DeviceF
         confirm_url = (verify_url + ("&" if "?" in verify_url else "?")
                        + "user_code=" + quote(user_code, safe=""))
     if not (user_code and device_code):
-        return unavailable("云端没有返回设备码（user_code / device_code 缺失）")
+        return unavailable("云端没有返回绑定码（user_code / device_code 缺失）")
     try:
         expires_in = int((data or {}).get("expires_in") or 0)
     except (TypeError, ValueError):
@@ -166,7 +166,7 @@ def apply_poll(flow: DeviceFlow, payload: Mapping[str, Any] | None,
         flow.reason = "这次绑定被拒绝（网页端点了拒绝）"
         flow.hint = "要重试就再点「在浏览器确认绑定」，或用高级→手输绑定码"
     elif state == "expired":
-        flow.reason = "设备码已过期"
+        flow.reason = "绑定码已过期"
         flow.hint = "再点一次「在浏览器确认绑定」拿新码；或用高级→手输绑定码"
     flow.events.append("poll_" + state)
     return flow
@@ -194,7 +194,7 @@ def timeout_flow(flow: DeviceFlow) -> DeviceFlow:
     return flow
 
 
-#: 状态 → 界面文案（绑定面板一句话）
+#: 状态 → 界面文案（绑定面板一句话；统一叫「绑定码」，不再叫「短码/设备码」）
 STATE_TEXT = {
     "idle": "还没开始",
     "pending": "等你到浏览器确认",
