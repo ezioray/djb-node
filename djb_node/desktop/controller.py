@@ -325,6 +325,9 @@ class DesktopController:
     update_via: Callable[[str], Any] | None = None
     #: 探针异步通道（RC14 D）：返回 True = 已派给 worker（网络在 worker 线程里跑）
     probe_via: Callable[[], Any] | None = None
+    #: 图 08（0.7.8 / #8）：探测进度 ``{state, done, total, current}`` —— worker 线程逐上游写，
+    #: 主线程轮询重画（按钮「⟳ 探测中… N/M」+ 进度条 + 当前行「探测中…」）。None = 不在探测。
+    probe_progress: dict[str, Any] | None = None
     #: RC14 C：设备码绑定 —— 设备流程状态（``djb_node.device_flow.DeviceFlow``）
     device_flow: Any | None = None
     #: R8（F1）：节点密钥自动恢复的界面状态 —— ""（正常）/ "recovering" / "failed"。
@@ -420,6 +423,12 @@ class DesktopController:
             merged = dict(bench) if isinstance(bench, Mapping) else {}
             merged["benchmark"] = dict(self.benchmark)
             sections["bench"] = merged
+        # 图 08（0.7.8 / #8）：探测进度由本层注入 models 页（视图只读，不持有流程状态）
+        if self.probe_progress is not None:
+            models = sections.get("models")
+            merged_models = dict(models) if isinstance(models, Mapping) else {}
+            merged_models["probe_progress"] = dict(self.probe_progress)
+            sections["models"] = merged_models
         # RC14 B：账户页的「重新运行首次引导」入口由**开关**决定（默认关 → 按钮隐藏）
         onboarding_meta = {"enabled": self.onboarding_enabled(),
                            "visible": self.onboarding_visible(),
@@ -759,6 +768,10 @@ class DesktopController:
             except Exception:                      # 异步通道坏了 → 回落同步
                 started = False
             if started:
+                # 图 08 ②：点击 200ms 内就要有反馈 —— 立刻写一条「探测中」进度（total 待
+                # worker 列完上游再填），app 侧轮询重画按钮/进度条。
+                self.probe_progress = {"state": "probing", "done": 0, "total": 0,
+                                       "current": ""}
                 return ActionResult("正在探测上游（L1 列表 + L2 推理 / L3 流式，通常 10 秒内）…",
                                     effect="probe", payload={"state": "probing"})
         return self.run_probe()
@@ -777,11 +790,16 @@ class DesktopController:
         ids = [str(item.get("id")) for item in (rows or [])
                if isinstance(item, Mapping) and item.get("id")]
         if not ids:
+            self.probe_progress = None
             return ActionResult("还没有接入任何上游：先去「提供 Token Plan」填请求地址与密钥。",
                                 ok=False)
         verified = failed = 0
         reasons: list[str] = []
-        for identifier in ids:
+        total = len(ids)
+        for index, identifier in enumerate(ids):
+            # 图 08 ③：每完成一个上游 N+1、进度条前进、当前行「最近探测」→「探测中…」
+            self.probe_progress = {"state": "probing", "done": index, "total": total,
+                                   "current": identifier}
             try:
                 payload = self.cli(["upstream", "probe", "--id", identifier])
             except Exception as exc:
@@ -797,6 +815,8 @@ class DesktopController:
                 failed += 1
                 error = str(payload.get("error_class") or "") if isinstance(payload, Mapping) else ""
                 reasons.append(identifier + ("：" + error if error else "：没有模型通过"))
+        self.probe_progress = {"state": "done", "done": total, "total": total, "current": "",
+                               "verified": verified, "failed": failed}
         parts = ["探测完成：" + str(verified) + " 个上游有模型通过"]
         if failed:
             parts.append(str(failed) + " 个没通过（" + "；".join(reasons[:3])

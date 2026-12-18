@@ -2091,6 +2091,39 @@ class DesktopApp:
 
     def _probe_started(self) -> None:
         self._toast("正在探测上游（L1 列表 + L2 推理 / L3 流式，通常 10 秒内）…", ok=True)
+        # 图 08 ②：点下去 200ms 内按钮就先变「⟳ 探测中…」，不等整轮跑完
+        self._force_next_render = True
+        try:
+            self._render(self._controller.current(), force=True)
+        except Exception:                          # pragma: no cover - 窗口已销毁
+            pass
+        self._schedule_probe_tick()
+
+    def _schedule_probe_tick(self) -> None:
+        """探测进度轮询（200 ms）：worker 线程逐上游写 ``controller.probe_progress``，
+        主线程只按当前进度重画按钮/进度条/当前行，不整轮取数。"""
+        if getattr(self, "_probe_tick_job", None) is not None:
+            return
+        root = self._root
+        if not callable(getattr(root, "after", None)):
+            return
+        try:
+            self._probe_tick_job = root.after(200, self._probe_tick)
+        except Exception:                          # pragma: no cover - 控件已销毁
+            self._probe_tick_job = None
+
+    def _probe_tick(self) -> None:
+        self._probe_tick_job = None
+        progress = getattr(self._controller, "probe_progress", None)
+        if not isinstance(progress, Mapping) or str(progress.get("state") or "") != "probing":
+            return
+        self._force_next_render = True
+        try:
+            self._render(self._controller.current(), force=True)
+            self._update_status()
+        except Exception:                          # pragma: no cover - 窗口已销毁
+            pass
+        self._schedule_probe_tick()
 
     def _probe_busy(self) -> None:
         self._toast("上一次探测还没结束，已忽略这次点击", ok=True)
@@ -3598,6 +3631,33 @@ class DesktopApp:
                             foreground=dual.color("muted_text"), background=surface,
                             anchor="w", justify="left")
             meta.pack(fill="x", pady=(3, 0))
+        if card.progress is not None:
+            # 进度轨（0.7.8 / 图 08）：一行标签 + 6px 圆角轨（与右栏卡同一套画法）
+            label, ratio, value_text = card.progress
+            head_row = tk.Frame(body, background=surface)
+            head_row.pack(fill="x", pady=(4, 0))
+            tk.Label(head_row, text=label, font=fonts.sans(kit.px("micro")),
+                     foreground=dual.color("muted_text"), background=surface).pack(side="left")
+            tk.Label(head_row, text=value_text,
+                     font=fonts.for_text(value_text, kit.px("micro")),
+                     foreground=dual.color("muted_text"), background=surface).pack(side="right")
+            track = tk.Canvas(body, width=1, height=6, background=surface, bd=0,
+                              highlightthickness=0, takefocus=0)
+            track.pack(fill="x", pady=(3, 0))
+
+            def _draw_card_track(_event: Any = None, canvas: Any = track,
+                                 share: float = float(ratio or 0.0)) -> None:
+                width = max(1, int(canvas.winfo_width()))
+                canvas.delete("all")
+                canvas.create_polygon(
+                    self._geom.round_rect_points(0, 1, width, 5, 2), smooth=True,
+                    splinesteps=6, fill=dual.chart("ring_track"), outline="")
+                filled = max(4, int((width - 2) * max(0.0, min(1.0, share))))
+                canvas.create_polygon(
+                    self._geom.round_rect_points(1, 1, 1 + filled, 5, 2), smooth=True,
+                    splinesteps=6, fill=dual.chart("bar_peak"), outline="")
+
+            track.bind("<Configure>", _draw_card_track)
 
         last_width: list[int] = [0]
 

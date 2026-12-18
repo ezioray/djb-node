@@ -197,6 +197,8 @@ class Card:
     value: str
     meta: str = ""
     tone: str = "default"
+    #: 进度轨（0.7.8 加性）：``(标签, 比例 0..1 或 None, 值文案)``；默认 None = 0.7.7 行为。
+    progress: tuple[str, "float | None", str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1495,6 +1497,34 @@ PROBE_REASON_TEXT = {
     "invalid_response": "上游返回的不是兼容格式（不是 OpenAI/Anthropic 形状）",
 }
 
+#: 图 08（0.7.8 / #8）：``probe.py`` 写的是 ``error_class = "http_" + status``（如 ``http_503``），
+#: 旧映射表只有 ``http_5xx`` → 命中不到时界面上只剩裸英文码。503 单独一句话（owner 现场）。
+PROBE_HTTP_503_TEXT = "上游 503（对方服务暂时不可用，稍后重试）"
+
+
+def probe_reason_text(error_class: object) -> str:
+    """探针 ``error_class`` → 客户能看懂的一句话（空串 = 没失败原因）。
+
+    设计 40-UX §3.3 + 图 08：表内命中用表里的句子；``http_NNN`` 先归一（503 单独一句，
+    其余 5xx / 4xx 给状态码 + 方向）；表里没有、也不是 http 状态码 → 原文 +
+    「（未登记的原因）」（不吞掉）。人话在前、原值在 ``[...]`` 里留着（排障能搜英文码）。
+    """
+    text = str(error_class or "").strip()
+    if not text:
+        return ""
+    mapped = PROBE_REASON_TEXT.get(text)
+    if mapped:
+        return mapped + " [" + text + "]"
+    code = text[5:] if text.startswith("http_") else ""
+    if code.isdigit():
+        status = int(code)
+        if status == 503:
+            return PROBE_HTTP_503_TEXT + " [" + text + "]"
+        if 500 <= status <= 599:
+            return "上游 " + code + "（对方服务异常，稍后重试） [" + text + "]"
+        return "上游 " + code + "（请求被拒；检查模型名 / 链接 / Key 权限） [" + text + "]"
+    return text + "（未登记的原因）"
+
 #: 探针「上次结论」的年龄 → 人话（设计 40-UX §3.3：相对时间 + 「从未」）
 def _short_url(text: str) -> str:
     """``https://api.example.com/v1`` → ``api.example.com/v1``（列宽有限，去掉协议头）。"""
@@ -1545,6 +1575,17 @@ def _models(snapshot: Snapshot) -> View:
     models = _section(snapshot, "models")
     probe = models.get("probe") if isinstance(models.get("probe"), Mapping) else {}
     probe_rows = probe.get("rows") if isinstance(probe.get("rows"), list) else []
+    # 图 08（0.7.8 / #8）：探测进行中 → 按钮变「⟳ 探测中… N/M」+ 进度条 + 当前行「探测中…」。
+    # 进度由 controller 写在快照的 ``models.probe_progress``（worker 线程写、主线程轮询重画）。
+    progress = (models.get("probe_progress")
+                if isinstance(models.get("probe_progress"), Mapping) else {})
+    probing = str(progress.get("state") or "") == "probing"
+    try:
+        probe_done = int(progress.get("done") or 0)
+        probe_total = int(progress.get("total") or 0)
+    except (TypeError, ValueError):
+        probe_done = probe_total = 0
+    probe_current = str(progress.get("current") or "")
     # 兜底值必须来自 facts：写死 900/600 的话，旧快照（没有这两个键）会渲染出
     # 「公告还剩 3 分钟」这种与新窗口（25 h）不符的话（CHG-20261121-PROBE-DAILY）。
     fresh_window = int(probe.get("fresh_window_s") or facts.PROBE_FRESH_S)
@@ -1562,12 +1603,7 @@ def _models(snapshot: Snapshot) -> View:
         def tri(value: Any) -> str:
             return MARK_DONE if value is True else (MARK_FAIL if value is False else "—")
         error_class = str(item.get("probe_error_class") or "")
-        reason = PROBE_REASON_TEXT.get(error_class)
-        if reason is not None:
-            # 人话在前、原值在后：客服照人话解释，排障还能按英文码搜日志
-            reason = reason + " [" + error_class + "]"
-        elif error_class:
-            reason = str(error_class) + "（未登记的原因）"
+        reason = probe_reason_text(error_class)
         if state_text == "可公告":
             counts["announceable"] += 1
         elif state_text == "未探测":
@@ -1576,7 +1612,10 @@ def _models(snapshot: Snapshot) -> View:
             counts["failed"] += 1
         model_id = str(item.get("model") or "—")
         upstream = str(item.get("base_url") or item.get("upstream_id") or "—")
-        rows.append(Row((model_id, _short_url(upstream), _ago(item.get("probe_age_s")),
+        probed_ago = _ago(item.get("probe_age_s"))
+        if probing and probe_current and str(item.get("upstream_id") or "") == probe_current:
+            probed_ago = "探测中…"                 # 图 08 ③：当前上游那一行的「最近探测」→ 探测中…
+        rows.append(Row((model_id, _short_url(upstream), probed_ago,
                          tri(item.get("inference_ok")), tri(item.get("stream_ok")),
                          tri(item.get("usage_ok")), state_text, reason or "—"),
                         key=str(item.get("upstream_id") or "") + "/" + model_id,
@@ -1599,20 +1638,41 @@ def _models(snapshot: Snapshot) -> View:
                                  reason or ("按当前资源可提供" if offerable else "原因未下发")),
                                 key=str(row.get("id") or ""), disabled=not offerable))
     local = models.get("local") if isinstance(models.get("local"), list) else []
-    probe_actions = [Action("probe.run", "立即探测（全部上游）", primary=True,
-                            enabled=bool(probe_rows),
-                            reason="还没有接入上游" if not probe_rows else "")]
+    if probing:
+        # 图 08 ②③：点击后立刻有反馈——按钮禁用 + 进度（探测期间再点会说「已忽略」）
+        probe_actions = [Action(
+            "probe.run",
+            "⟳ 探测中…" + ((" " + str(probe_done) + "/" + str(probe_total)) if probe_total else ""),
+            primary=True, enabled=False, reason="上一次探测还没结束，已忽略")]
+    else:
+        probe_actions = [Action("probe.run", "立即探测（全部上游）", primary=True,
+                                enabled=bool(probe_rows),
+                                reason="还没有接入上游" if not probe_rows else "")]
+    probe_cards = [
+        Card("可公告", str(counts["announceable"]) + " 个",
+             "探针通过即可供模型；复检只降分级、不停供", "mint" if counts["announceable"] else "muted"),
+        Card("探针失败 / 停用", str(counts["failed"]) + " 个",
+             "看右列原因逐条修", "red" if counts["failed"] else "muted"),
+        Card("从未探测", str(counts["never"]) + " 个",
+             "点「立即探测」补一次", "amber" if counts["never"] else "muted"),
+        Card("本地已应用", _count(snapshot, "models", str(len(local)) + " 个"),
+             "本地同步状态", "default"),
+    ]
+    if probing:
+        # 进度条（图 08）：⟳ 探测中… 3 / 7 + 「正在探测第 4 个（gpt-5.2）… 每个上游一次 L1+L2」
+        probe_cards.insert(0, Card(
+            "探测进度",
+            (str(probe_done) + " / " + str(probe_total)) if probe_total else "探测中…",
+            "正在探测第 " + str(probe_done + 1) + " 个（" + (probe_current or "…") + "）… "
+            "每个上游一次 L1+L2，约 1–3 秒",
+            "default",
+            progress=("探测中",
+                      (probe_done / probe_total) if probe_total else None,
+                      (str(probe_done) + "/" + str(probe_total)) if probe_total else "")))
     return View(
         key="models", title="模型与探针",
         subtitle="探针事实（L2/L3/用量/新鲜度/失败原因）· 云端目录",
-        cards=(Card("可公告", str(counts["announceable"]) + " 个",
-                    "探针通过即可供模型；复检只降分级、不停供", "mint" if counts["announceable"] else "muted"),
-               Card("探针失败 / 停用", str(counts["failed"]) + " 个",
-                    "看右列原因逐条修", "red" if counts["failed"] else "muted"),
-               Card("从未探测", str(counts["never"]) + " 个",
-                    "点「立即探测」补一次", "amber" if counts["never"] else "muted"),
-               Card("本地已应用", _count(snapshot, "models", str(len(local)) + " 个"),
-                    "本地同步状态", "default")),
+        cards=tuple(probe_cards),
         table=probe_table,
         tables=(Table(("模型", "上下文", "状态", "原因 / 说明"), tuple(catalog_rows),
                       note=str(models.get("note") or ""), empty="云端目录暂不可用", title="模型目录"),),
