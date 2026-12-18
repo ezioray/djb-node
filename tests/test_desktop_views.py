@@ -1775,9 +1775,11 @@ def test_token_plan_action_bar_is_grouped_by_step():
     view = vw.build_view("token_plan", _token_plan_snapshot(upstreams=()))
     groups = vw.action_groups(view.actions)
     assert len(groups) >= 2
+    # 0.7.8 / #4：步骤导航搬去顶部 tab；底部只剩「显示全部」+ 危险动作单独一组
     assert [t for t, _ in groups] == ["第 1 步 · 绑定电脑", "第 2 步 · 连接模型服务",
-                                     "第 4 步 · 逐模型设置价格", "第 5 步 · 开始共享",
-                                     "步骤导航", "步骤导航 · 后半"]
+                                     "第 3 步 · 展示全部模型", "第 4 步 · 逐模型设置价格",
+                                     "第 5 步 · 开始共享", "步骤导航 · 后半",
+                                     "删除模型服务（危险操作）"]
     for title, members in groups:
         assert len(members) <= 4, title + " 一行有 " + str(len(members)) + " 颗"
 

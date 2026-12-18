@@ -3516,6 +3516,9 @@ class DesktopApp:
     # ── 其余 12 视图：通用卡片 + 表格 + 字段
     def _render_generic(self, view: View) -> None:
         tk = self._tk
+        self._view_heading = str(getattr(view, "heading", "") or "")
+        if getattr(view, "steps", ()):
+            self._render_steps(view.steps)          # #4（0.7.8）：顶部步骤 tab
         if view.cards:
             grid = tk.Frame(self._body, background=dual.color("bg"), bd=0, highlightthickness=0)
             grid.pack(fill="x", pady=(0, 12))
@@ -3548,6 +3551,28 @@ class DesktopApp:
             self._render_table(view.table)
         for extra in view.tables:                     # RC14 D：模型与探针页的第二张表
             self._render_table(extra, primary=False)
+
+    def _render_steps(self, steps: Sequence[Any]) -> None:
+        """#4（0.7.8 / 设计 03）：顶部步骤 tab 行——tab 就是导航，当前步高亮。
+
+        原来底部那排「① 绑定电脑 … ⑤ 开始共享」按钮组整体搬到页面最上面；
+        点 tab 只切显示步骤（controller 的 ``token_plan.step_N``，不改任何数据）。
+        """
+        tk = self._tk
+        bar = tk.Frame(self._body, background=dual.color("bg"))
+        bar.pack(fill="x", pady=(0, 10))
+        for step in steps:
+            active = bool(getattr(step, "active", False))
+            button = self._kit.Button(
+                bar, str(getattr(step, "label", "")),
+                lambda key=str(getattr(step, "action", "")): self._on_action(key),
+                kind="primary" if active else "ghost", ground=dual.color("bg"),
+                px=self._kit.px("small"), height=self._px(36), pad=12)
+            if getattr(step, "action", ""):
+                self._action_buttons[str(step.action)] = button
+            self._a11y_name(button, str(step.label) + ("（当前步骤）" if active else ""))
+            button.pack(side="left", padx=(0, 8))
+        tk.Frame(bar, background=dual.color("border"), height=1).pack(fill="x", pady=(8, 0))
 
     def _section_order(self, view: View) -> tuple[str, ...]:
         """页面里的分区标题顺序（字段在前、动作在后，按首次出现排）。空 = 老行为。"""
@@ -4530,8 +4555,11 @@ class DesktopApp:
         normal = [field for field in fields if not getattr(field, "advanced", False)]
         advanced = [field for field in fields if getattr(field, "advanced", False)]
         editable = any(field.editable for field in normal)
-        heading = "操作指引" if view_key == "token_plan" else (
-            "可编辑字段" if editable else "详情")
+        override = str(getattr(self, "_view_heading", "") or "")
+        heading = (override if override else
+                   ("操作指引" if view_key == "token_plan" else (
+                       "可编辑字段" if editable else "详情")))
+        self._view_heading = ""                    # 只对第一块字段区生效
         tk.Label(body, text=heading,
                  font=fonts.sans(kit.px("h2"), bold=True), foreground=dual.color("ink"),
                  background=surface, anchor="w").pack(anchor="w", pady=(0, 10))
@@ -4627,6 +4655,12 @@ class DesktopApp:
                            lambda _event, key=field.key, ent=entry, var=variable:
                            self._restore_placeholder(key, ent, var), add="+")
             entry.grid(row=0, column=1, sticky="ew")
+            inline = getattr(field, "inline_action", None)
+            if inline is not None:
+                # #4（0.7.8）：密钥行右侧「测试联通性」按钮（4 态文案由视图层给）
+                slot = tk.Frame(block, background=surface)
+                slot.grid(row=0, column=2, sticky="w", padx=(8, 0))
+                self._render_action(slot, inline, ground=surface)
             # G7（RC14）：秘密字段右侧「显示 / 隐藏」。只切 Entry 的 show 选项——
             # 不复制、不写日志、不进快照；输入框里的内容本来就只是客户刚粘的那串。
             if getattr(field, "can_reveal", lambda: False)():
@@ -5152,6 +5186,7 @@ class DesktopApp:
             ("命中", "price_in_cache_hit", "缓存命中的输入；可填 0"),
             ("输出", "price_out", "生成内容；必须 > 0"),
         )
+        suggested = payload.get("suggested") if isinstance(payload.get("suggested"), Mapping) else {}
         variables: dict[str, Any] = {}
         for label, key, hint in specs:
             ttk.Label(body, text=label, style="Body.TLabel").pack(anchor="w")
@@ -5159,11 +5194,25 @@ class DesktopApp:
             variables[key] = variable
             entry = ttk.Entry(body, textvariable=variable)
             entry.pack(fill="x", pady=(2, 0))
-            ttk.Label(body, text=hint, style="Muted.TLabel").pack(anchor="w", pady=(1, 10))
+            guess = str(suggested.get(key) or "")
+            guess_text = (hint + "（建议 " + guess + "）") if guess else hint
+            ttk.Label(body, text=guess_text, style="Muted.TLabel").pack(anchor="w", pady=(1, 10))
         ttk.Label(body, text="命中价不得高于未命中价；输出价必须 > 0。",
                   style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
         bar = ttk.Frame(body)
         bar.pack(fill="x", side="bottom")
+
+        def fill_suggested() -> None:
+            """#4（0.7.8 / 设计 04）：「按照推荐价格」→ 把灰字建议价填进 3 个格子（不保存）。"""
+            self._controller.selected["token_plan"] = model
+            result = self._controller.action("token_plan.apply_suggested_price")
+            if not result.ok:
+                self._toast(result.message, ok=False)
+                return
+            for key in ("price_in_cache_miss", "price_in_cache_hit", "price_out"):
+                value = str((result.payload or {}).get(key) or "")
+                if value and key in variables:
+                    variables[key].set(value)
 
         def save() -> None:
             self._controller.selected["token_plan"] = model
@@ -5181,7 +5230,10 @@ class DesktopApp:
                     pass
 
         ttk.Button(bar, text="取消 / Esc", command=window.destroy).pack(side="left")
-        ttk.Button(bar, text="保存三价", style="Primary.TButton",
+        if suggested:
+            ttk.Button(bar, text="按照推荐价格", command=fill_suggested).pack(side="left",
+                                                                              padx=(8, 0))
+        ttk.Button(bar, text="保存", style="Primary.TButton",
                    command=save).pack(side="right")
         window.bind("<Escape>", lambda _e: window.destroy())
         window.grab_set()

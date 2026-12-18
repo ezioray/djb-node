@@ -67,20 +67,20 @@ def test_wizard_manual_step_is_temporary_and_show_all_does_not_lock():
     from djb_node.desktop import views as vw
     from tests.test_tokenplan_ui_v2_20261211 import _snapshot
 
-    # 未绑定：默认按推荐步落到第 1 步
+    # 未绑定：默认按推荐步落到第 1 步（0.7.8 / #4：每屏标题 + 顶部 tab 取代 wizard_step 字段）
     view = vw._token_plan(_snapshot(bound=False, ui_v2=True, step=0,
                                     step_explicit=False))
-    field = next(f for f in view.fields if f.key == "wizard_step")
-    assert field.value == "第 1 / 5 步 · 绑定电脑"
-    assert "推荐步骤" in field.hint
+    assert view.heading == "第 1 步 · 绑定电脑"
+    assert [step.active for step in view.steps] == [True, False, False, False, False]
+    assert any("推荐步骤" in note for note in view.notes)
 
     # 手动看第 4 步只是临时屏，仍有 1 主 1 次
     manual = vw._token_plan(_snapshot(step=4, step_explicit=True))
-    field4 = next(f for f in manual.fields if f.key == "wizard_step")
-    assert field4.value == "第 4 / 5 步 · 逐模型设置价格"
-    assert "完成后会自动回到推荐步骤" in field4.hint
+    assert manual.heading == "第 4 步 · 逐模型设置价格"
+    assert any("完成后会自动回到推荐步骤" in note for note in manual.notes)
     core = [a for a in manual.actions if a.group == "当前步骤"]
-    assert [a.key for a in core] == ["token_plan.save_price", "token_plan.preview_report"]
+    assert [a.key for a in core] == ["token_plan.apply_suggested_all",
+                                     "token_plan.preview_report"]
     assert [a.primary for a in core] == [True, False]
 
     # 「显示全部」展开完整页面，但不锁推荐步

@@ -137,19 +137,27 @@ def test_step2_save_link_enabled_after_connectivity_ok():
 
 
 def test_step3_models_table_primary_is_price_drawer():
+    # 0.7.8 / #4：第 4 步改「模型清单一屏」+ 行内「设置三价」；第 3 步的主操作是去第 4 步
     view = vw._token_plan(_snapshot(step=3, step_explicit=True))
     assert "min_price" not in [f.key for f in view.fields]
     core = _core(view)
-    assert core[0].key == "token_plan.open_price_drawer"
+    assert core[0].key == "token_plan.goto_step_4"
+    step4 = vw._token_plan(_snapshot(step=4, step_explicit=True))
+    assert "price_out" not in [f.key for f in step4.fields]
+    assert all(row.actions and row.actions[0].key == "token_plan.open_price_drawer"
+               for row in step4.table.rows) or not step4.table.rows
 
 
 def test_wizard_step_names_are_owner_final():
+    # 0.7.8 / #4：步骤名改由顶部 tab + 每屏标题承载（「第 N 步 · 标题」取代 wizard_step 字段）
     view = vw._token_plan(_snapshot(step=2, step_explicit=True))
-    step_field = next(f for f in view.fields if f.key == "wizard_step")
-    assert step_field.value == "第 2 / 5 步 · 连接模型服务"
-    labels = {a.key: a.label for a in view.actions}
-    assert labels["token_plan.step_3"] == "③ 展示全部模型"
-    assert labels["token_plan.step_4"] == "④ 逐模型设置价格"
+    assert view.heading == "第 2 步 · 连接模型服务"
+    assert [step.label for step in view.steps] == [
+        "① 绑定电脑", "② 连接模型服务", "③ 展示全部模型", "④ 逐模型设置价格", "⑤ 开始共享"]
+    assert [step.action for step in view.steps] == [
+        "token_plan.step_" + str(index) for index in range(1, 6)]
+    assert [step.active for step in view.steps] == [False, True, False, False, False]
+    assert view.table is not None and "wizard_step" not in [f.key for f in view.fields]
 
 
 def test_recommend_step_stays_on_step2_until_save_link():

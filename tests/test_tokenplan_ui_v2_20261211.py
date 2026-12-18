@@ -57,12 +57,14 @@ def test_ui_v2_off_keeps_legacy_single_page():
     view = vw._token_plan(_snapshot(ui_v2=False))
     assert [f.value for f in view.fields if f.key == "wizard_step"] == ["全部步骤"]
     assert not _core(view)
+    assert view.steps == () and view.heading == ""      # 旧单页没有顶部 tab/标题
 
 
 def test_ui_v2_default_step_is_binding_when_not_bound():
     view = vw._token_plan(_snapshot(bound=False))
-    assert [f.value for f in view.fields if f.key == "wizard_step"] == [
-        "第 1 / 5 步 · 绑定电脑"]
+    # 0.7.8 / #4：每屏标题「第 N 步 · 标题」+ 顶部 tab（取代 wizard_step 字段与底部步骤按钮）
+    assert view.heading == "第 1 步 · 绑定电脑"
+    assert [step.active for step in view.steps] == [True, False, False, False, False]
     core = _core(view)
     assert len(core) == 2
     assert [a.primary for a in core] == [True, False]
@@ -73,8 +75,8 @@ def test_ui_v2_each_step_has_exactly_one_primary_and_one_secondary():
     expected = {
         1: "token_plan.bind_node",
         2: "token_plan.test_connectivity",
-        3: "token_plan.open_price_drawer",
-        4: "token_plan.save_price",
+        3: "token_plan.goto_step_4",
+        4: "token_plan.apply_suggested_all",
         5: "token_plan.report",
     }
     for step, primary in expected.items():

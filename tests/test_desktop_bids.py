@@ -164,8 +164,12 @@ def test_token_plan_page_has_the_three_steps():
     assert secret.secret and secret.can_reveal()          # G7 的显示按钮一起用上
     assert not secret.prefill                             # 密钥框永不预填
     actions = {action.key for action in view.actions}
-    assert {"token_plan.discover", "token_plan.save_price",
+    # 0.7.8 / #4：旧「保存本页三价 / 编辑三价（弹窗）/ 填入建议价」三颗页面级按钮删除；
+    # 第 4 步改模型清单一屏 + 行内「设置三价」+「按照推荐价格（全部）」。
+    assert {"token_plan.discover", "token_plan.apply_suggested_all",
             "token_plan.preview_report", "token_plan.report"} <= actions
+    assert "token_plan.save_price" not in actions
+    assert "token_plan.open_price_drawer" not in actions
 
 
 def test_model_table_shows_local_price_and_source():
@@ -197,9 +201,13 @@ def test_save_and_preview_stay_clickable_so_a_click_is_never_silent():
     empty = _plan_snapshot(bids={"rows": {}, "cloud": {"state": "pending"},
                                  "report_blocker": "", "preview": {"models": []}})
     view = vw.build_view("token_plan", empty)
-    for key in ("token_plan.save_price", "token_plan.preview_report"):
+    for key in ("token_plan.preview_report", "token_plan.apply_suggested_all"):
         action = next(item for item in view.actions if item.key == key)
-        assert action.enabled is True
+        if key == "token_plan.preview_report":
+            assert action.enabled is True
+        else:
+            # 云端建议价没开通 → 置灰必须带 reason（不是静音）
+            assert action.enabled is False and "建议价暂缺" in action.reason
     # 0.7.6：按钮文案改为「② 保存链接」（旧「保存接入并读取模型」）
     assert next(item for item in view.actions
                 if item.key == "token_plan.discover").label == "② 保存链接"
@@ -234,7 +242,7 @@ def _controller(source) -> ctrl_mod.DesktopController:
 
 
 def test_wizard_step_shows_only_that_step_and_keeps_navigation():
-    """五步向导：点第 4 步只看三价；导航与主操作仍在，不把整页表格糊在客户脸上。"""
+    """五步向导（0.7.8 / #4）：第 4 步 = 模型清单一屏；导航搬去顶部 tab；主操作随屏走。"""
     snapshot = _plan_snapshot()
     plan = dict(snapshot.sections["token_plan"])
     plan["step"] = 4
@@ -242,22 +250,19 @@ def test_wizard_step_shows_only_that_step_and_keeps_navigation():
     plan["ui_v2"] = True
     snapshot.sections["token_plan"] = plan
     view = vw.build_view("token_plan", snapshot)
-    keys = {field.key for field in view.fields}
-    assert keys == {"wizard_step", "min_price", "price_in_cache_miss",
-                    "price_in_cache_hit", "price_out", "bid_cloud"}
+    assert {field.key for field in view.fields} == {"bid_cloud"}
+    assert view.heading == "第 4 步 · 逐模型设置价格"
+    assert [step.active for step in view.steps] == [False, False, False, True, False]
     actions = {action.key: action for action in view.actions}
-    assert "token_plan.save_price" in actions
-    assert "token_plan.step_5" in actions and "token_plan.step_all" in actions
+    assert "token_plan.save_price" not in actions
+    assert "token_plan.apply_suggested_all" in actions and "token_plan.step_all" in actions
     assert [key for key, action in actions.items() if action.primary] == [
-        "token_plan.save_price"]
-    # RM-078：旧版单价格退到「高级」，主路径只留三价；按钮文案不再两个「保存」。
-    min_price = next(field for field in view.fields if field.key == "min_price")
-    assert min_price.advanced is True
-    full_actions = {action.key: action for action in
-                    vw.build_view("token_plan", _plan_snapshot()).actions}
-    assert full_actions["token_plan.open_price_drawer"].label == "编辑三价（弹窗）"
-    assert full_actions["token_plan.save_price"].label == "保存本页三价"
-    assert full_actions["token_plan.apply_suggested_price"].label == "填入建议价"
+        "token_plan.apply_suggested_all"]
+    # 第 4 步表格 = 模型/状态/未命中/命中/输出，行内带「设置三价」（已设价行再给「停止共享」）
+    assert view.table.columns == ("模型", "状态", "未命中", "命中", "输出")
+    assert view.table.rows
+    assert any(row.actions and row.actions[0].key == "token_plan.open_price_drawer"
+               for row in view.table.rows)
     # ui_v2=off 必须还是完整页面：旧截图/旧测试不因向导抖动
     plain_snapshot = _plan_snapshot()
     plain_plan = dict(plain_snapshot.sections["token_plan"])
@@ -269,7 +274,7 @@ def test_wizard_step_shows_only_that_step_and_keeps_navigation():
 
 
 def test_step4_prefills_the_selected_rows_saved_prices():
-    """RM-077 B1：选中有价行时，第 4 步必须回显已存三价，不能只显示空框/灰色建议价。"""
+    """RM-077 B1 → 0.7.8 / #4：第 4 步是模型清单，已存三价直接显示在那一行（不是建议价）。"""
     snapshot = _plan_snapshot()
     plan = dict(snapshot.sections["token_plan"])
     plan["step"] = 4
@@ -283,26 +288,14 @@ def test_step4_prefills_the_selected_rows_saved_prices():
     plan["bids"] = bids
     snapshot.sections["token_plan"] = plan
 
-    fields = {field.key: field for field in vw.build_view("token_plan", snapshot).fields}
-    assert fields["price_in_cache_miss"].value == "2"
-    assert fields["price_in_cache_hit"].value == "0.2"
-    assert fields["price_out"].value == "8"
-    assert all(fields[key].prefill for key in
-               ("price_in_cache_miss", "price_in_cache_hit", "price_out"))
+    view = vw.build_view("token_plan", snapshot)
+    row = next(item for item in view.table.rows if item.key == "gpt-4o-mini")
+    assert row.cells[2:5] == ("2", "0.2", "8")
+    assert "已设价" in row.cells[1]
 
 
-def test_step4_inputs_show_prefilled_prices_in_a_real_window(tmp_path):
-    """B1 真窗口复核：prefill=True 必须让输入框真的显示 2/0.2/8，而不是灰色建议价。"""
-    import os
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
-    import tkinter as tk
-    from djb_node.desktop.app import DesktopApp
-
-    source = _Source(_Store())
-    source._home = str(tmp_path)
-    controller = _controller(source)
-    controller.selected["token_plan"] = "gpt-4o-mini"
+def test_step4_model_table_shows_saved_prices_not_placeholders():
+    """B1（0.7.8 / #4 版）：已设价的三价直接进模型清单那一行；未设价才显示「建议 …」灰字。"""
     snapshot = _plan_snapshot()
     plan = dict(snapshot.sections["token_plan"])
     plan.update({"step": 4, "step_explicit": True, "ui_v2": True,
@@ -311,84 +304,43 @@ def test_step4_inputs_show_prefilled_prices_in_a_real_window(tmp_path):
     bids["vectors"] = {"gpt-4o-mini": {"price_in_cache_miss": "2",
                                        "price_in_cache_hit": "0.2",
                                        "price_out": "8"}}
+    bids["cloud"] = {"state": "ok", "models": [{
+        "model": "gpt-4o", "input_minor_per_million": 150,
+        "output_minor_per_million": 600}]}
     plan["bids"] = bids
+    plan["models"] = list(plan["models"]) + [
+        {"model": "gpt-4o", "upstream_id": "up_1", "canonical": "gpt-4o",
+         "enabled": True, "announceable": True}]
     snapshot.sections["token_plan"] = plan
-    controller._snapshot = snapshot
-
-    root = tk.Tk()
-    try:
-        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
-        application.show_view("token_plan")
-        assert application._vars["price_in_cache_miss"].get() == "2"
-        assert application._vars["price_in_cache_hit"].get() == "0.2"
-        assert application._vars["price_out"].get() == "8"
-    finally:
-        root.destroy()
+    view = vw.build_view("token_plan", snapshot)
+    priced = next(item for item in view.table.rows if item.key == "gpt-4o-mini")
+    assert priced.cells[2:5] == ("2", "0.2", "8")
+    unpriced = next(item for item in view.table.rows if item.key == "gpt-4o")
+    assert unpriced.cells[2].startswith("建议 ") and unpriced.tone == "muted"
 
 
-def test_switching_rows_refreshes_price_inputs_and_does_not_write_row_a_into_row_b(tmp_path):
-    """B2（P0）：切行后输入框必须变成新行的价；直接保存不能把上一行的价写进新行。"""
-    import os
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
-    import tkinter as tk
-    from djb_node.desktop.app import DesktopApp
-
+def test_price_drawer_reads_and_saves_the_selected_rows_prices_only():
+    """B2（0.7.8 / #4 版）：弹窗只读选中那一行的三价；保存也只写那一行（不串行）。"""
     source = _Source(_Store())
-    source._home = str(tmp_path)
     book = bids_mod.BidBook(source._store)
     book.set_prices("gpt-4o-mini", "2", "0.2", "8")
     book.set_prices("gpt-4o", "4", "0.4", "16")
     controller = _controller(source)
-    controller.selected["token_plan"] = "gpt-4o-mini"
-    snapshot = _plan_snapshot()
-    plan = dict(snapshot.sections["token_plan"])
-    plan.update({"step": 4, "step_explicit": True, "ui_v2": True,
-                 "selected_model": "gpt-4o-mini"})
-    plan["models"] = list(plan["models"]) + [
-        {"model": "gpt-4o", "upstream_id": "up_1", "canonical": "gpt-4o",
-         "enabled": True, "announceable": True}]
-    bids = dict(plan["bids"])
-    bids["rows"] = {"gpt-4o-mini": {"min_price": "8"},
-                    "gpt-4o": {"min_price": "16"}}
-    bids["vectors"] = {
-        "gpt-4o-mini": {"price_in_cache_miss": "2", "price_in_cache_hit": "0.2",
-                        "price_out": "8"},
-        "gpt-4o": {"price_in_cache_miss": "4", "price_in_cache_hit": "0.4",
-                   "price_out": "16"},
-    }
-    plan["bids"] = bids
-    snapshot.sections["token_plan"] = plan
-    controller._snapshot = snapshot
-
-    root = tk.Tk()
-    try:
-        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
-        application.show_view("token_plan")
-        assert application._vars["price_in_cache_miss"].get() == "2"
-        target = None
-        for child in application._tree.get_children():
-            if str(application._tree.item(child, "values")[0]) == "gpt-4o":
-                target = child
-                break
-        assert target is not None
-        application._tree.selection_set(target)
-        application._on_row_select()
-
-        assert application._vars["price_in_cache_miss"].get() == "4"
-        assert application._vars["price_in_cache_hit"].get() == "0.4"
-        assert application._vars["price_out"].get() == "16"
-        application._confirm = lambda _message: True
-        application._on_action("token_plan.save_price")
-        loaded = bids_mod.BidBook(source._store).load_vectors()
-        for model, expected in (
-                ("gpt-4o-mini", {"price_in_cache_miss": "2",
-                                 "price_in_cache_hit": "0.2", "price_out": "8"}),
-                ("gpt-4o", {"price_in_cache_miss": "4",
-                            "price_in_cache_hit": "0.4", "price_out": "16"})):
-            assert {key: loaded[model].get(key) for key in expected} == expected
-    finally:
-        root.destroy()
+    controller.show("token_plan")
+    controller.selected["token_plan"] = "gpt-4o"
+    drawer = controller.action("token_plan.open_price_drawer")
+    assert drawer.ok and drawer.effect == "price_drawer"
+    assert drawer.payload == {"model": "gpt-4o", "price_in_cache_miss": "4",
+                              "price_in_cache_hit": "0.4", "price_out": "16",
+                              "suggested": {}}
+    for key, value in (("price_in_cache_miss", "5"), ("price_in_cache_hit", "0.5"),
+                       ("price_out", "20")):
+        controller.set_draft(key, value)
+    saved = controller.action("token_plan.save_price", confirm=lambda _m: True)
+    assert saved.ok
+    vectors = bids_mod.BidBook(source._store).vector_prices()
+    assert vectors["gpt-4o"]["price_out"] == "20"
+    assert vectors["gpt-4o-mini"]["price_out"] == "8"      # 上一行没被串改
 
 
 def test_continuous_share_shows_real_flag_state_and_can_be_toggled(tmp_path, monkeypatch):
@@ -429,7 +381,8 @@ def test_price_drawer_action_returns_the_selected_rows_three_prices():
     assert result.payload == {"model": "gpt-4o-mini",
                               "price_in_cache_miss": "0.3",
                               "price_in_cache_hit": "0.03",
-                              "price_out": "1.2"}
+                              "price_out": "1.2",
+                              "suggested": {}}          # #4：弹窗建议价（云端没开通 = 空）
     empty = _controller(_Source(_Store())).action("token_plan.open_price_drawer")
     assert not empty.ok and "选一行" in empty.message
 
@@ -784,16 +737,21 @@ def test_suggested_price_placeholders_and_apply_action_are_wired_to_the_selected
     plan["selected_model"] = "gpt-4o-mini"
     plan["bids"] = dict(plan["bids"])
     plan["bids"]["cloud"] = {"state": "ok", "models": [{
-        "model": "gpt-4o-mini", "input_minor_per_million": 150,
+        "model": "gpt-4o", "input_minor_per_million": 150,
         "output_minor_per_million": 600}]}
     snapshot.sections["token_plan"] = plan
+    # 0.7.8 / #4：建议价从「字段 placeholder」改成第 4 步模型清单的灰字（「建议 1.5」）
+    plan.update({"step": 4, "step_explicit": True, "ui_v2": True})
+    plan["models"] = list(plan["models"]) + [
+        {"model": "gpt-4o", "upstream_id": "up_1", "canonical": "gpt-4o",
+         "enabled": True, "announceable": True}]
+    snapshot.sections["token_plan"] = plan
     view = vw.build_view("token_plan", snapshot)
-    fields = {field.key: field for field in view.fields}
-    assert fields["price_in_cache_miss"].placeholder == "1.5"
-    assert fields["price_in_cache_hit"].placeholder == "0.15"
-    assert fields["price_out"].placeholder == "6"
+    row = next(item for item in view.table.rows if item.key == "gpt-4o")
+    assert row.cells[2] == "建议 1.5"
+    assert row.cells[4] == "建议 6"
     action = next(item for item in view.actions
-                  if item.key == "token_plan.apply_suggested_price")
+                  if item.key == "token_plan.apply_suggested_all")
     assert action.enabled is True and action.reason == ""
 
 
@@ -818,25 +776,19 @@ def test_apply_suggested_price_returns_payload_without_saving_the_ledger():
 
 
 def test_apply_suggested_price_is_disabled_when_cloud_has_no_suggestion():
+    # 0.7.8 / #4：整页级「按照推荐价格（全部）」在云端建议价没开通时置灰 + reason
     view = vw.build_view("token_plan", _plan_snapshot())
     action = next(item for item in view.actions
-                  if item.key == "token_plan.apply_suggested_price")
+                  if item.key == "token_plan.apply_suggested_all")
     assert action.enabled is False
-    assert "建议价暂缺" in action.reason or "先选" in action.reason
+    assert "建议价暂缺" in action.reason
 
 
-def test_placeholder_is_gray_and_never_submitted_as_a_price(tmp_path):
-    """真窗口：建议价只做占位；点保存时提交的是采用后的值，不是占位文本。"""
-    import os
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        pytest.skip("需要真窗口（Xvfb 下 DISPLAY=:99 复跑）")
-    import tkinter as tk
-    from djb_node.desktop.app import DesktopApp
-
-    source = _Source(_Store())
-    source._home = str(tmp_path)
+def test_suggested_price_is_gray_in_the_table_and_apply_all_writes_local_book():
+    """0.7.8 / #4：「按照推荐价格（全部）」写本机账本（仍要确认），灰字建议价不自动提交。"""
+    store = _Store()
+    source = _Source(store)
     controller = _controller(source)
-    controller.selected["token_plan"] = "gpt-4o-mini"
     snapshot = _plan_snapshot()
     plan = dict(snapshot.sections["token_plan"])
     plan["bids"] = dict(plan["bids"])
@@ -845,26 +797,19 @@ def test_placeholder_is_gray_and_never_submitted_as_a_price(tmp_path):
         "output_minor_per_million": 600}]}
     snapshot.sections["token_plan"] = plan
     controller._snapshot = snapshot
-
-    root = tk.Tk()
-    root.geometry("1200x800")
-    try:
-        application = DesktopApp(controller, root=root, prefs_home=tmp_path)
-        application._confirm = lambda _message: True
-        application.show_view("token_plan")
-        entry = application._entry_for("price_in_cache_miss")
-        assert entry is not None and entry.get() == "1.5"       # 灰色占位可见
-        # 一键采用：填入 1.5 / 0.15 / 6（仍不落盘）
-        application._on_action("token_plan.apply_suggested_price")
-        assert entry.get() == "1.5"
-        # 再点保存：提交的是输入框里的真实值；占位没有被当成空值/文本写进草稿
-        application._on_action("token_plan.save_price")
-        saved = source._store.kv[bids_mod.BIDS_KV_KEY]["bids"]["gpt-4o-mini"]
-        assert saved["price_in_cache_miss"] == "1.5"
-        assert saved["price_in_cache_hit"] == "0.15"
-        assert saved["price_out"] == "6"
-    finally:
-        root.destroy()
+    # 没确认 = 一个字节都不写
+    cancelled = controller.action("token_plan.apply_suggested_all",
+                                  confirm=lambda _m: False)
+    assert cancelled.ok is False and cancelled.effect == "cancelled"
+    assert store.kv.get(bids_mod.BIDS_KV_KEY) is None
+    asked: list[str] = []
+    done = controller.action("token_plan.apply_suggested_all",
+                             confirm=lambda text: asked.append(text) or True)
+    assert done.ok and "已按云端建议价写入 1 个模型" in done.message
+    assert "15%" in asked[0]                               # 平台服务费 15%（不是 20%）
+    vectors = bids_mod.BidBook(store).vector_prices()
+    assert vectors["gpt-4o-mini"] == {"price_in_cache_miss": "1.5",
+                                      "price_in_cache_hit": "0.15", "price_out": "6"}
 
 
 def _price_snapshot_with_suggestion() -> ds.Snapshot:

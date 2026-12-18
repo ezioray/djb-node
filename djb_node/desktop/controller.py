@@ -17,6 +17,7 @@ Tk 层（:mod:`djb_node.desktop.app`）只做三件事：把 :class:`View` 画�
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field, replace
 import time
@@ -1735,6 +1736,115 @@ class DesktopController:
             "灰色建议价不会自动提交。",
             effect="apply_price", payload=values)
 
+    def _act_token_plan_goto_step_4(self, *, confirm=None) -> ActionResult:
+        """#4（0.7.8）：第 3 步的「下一步：逐模型设置价格」→ 第 4 步（模型清单一屏）。"""
+        return self._go_step(4)
+
+    def _act_token_plan_apply_suggested_all(self, *, confirm=None) -> ActionResult:
+        """#4（0.7.8 / 设计 04）：「按照推荐价格（全部）」——把云端建议价写进本机三价。
+
+        只改**本机账本**（不自动上报），一次确认；没有建议价的模型跳过不动（不补 0）。
+        """
+        plan = self.snapshot.get("token_plan")
+        bids = plan.get("bids") if isinstance(plan, Mapping) else None
+        cloud = bids.get("cloud") if isinstance(bids, Mapping) else None
+        if not isinstance(cloud, Mapping) or str(cloud.get("state") or "") != "ok":
+            return ActionResult("云端建议价暂缺（不补 0）：请手动逐行填写三价，或稍后刷新再试",
+                                ok=False)
+        wanted: list[tuple[str, dict[str, str]]] = []
+        for row in cloud.get("models") or []:
+            if not isinstance(row, Mapping):
+                continue
+            model = str(row.get("model") or "").strip()
+            values = _suggested_price_values(row)
+            if model and values:
+                wanted.append((model, values))
+        if not wanted:
+            return ActionResult("云端建议价里没有可用的模型（不补 0）：请手动填写", ok=False)
+        fee_bps, _fee_mode, _fee_source = self._service_fee_snapshot()
+        text = ("把 " + str(len(wanted)) + " 个模型的云端建议价写进本机三价？\n\n"
+                + "、".join(model for model, _values in wanted[:8])
+                + ("（等 " + str(len(wanted)) + " 个）" if len(wanted) > 8 else "") + "\n\n"
+                + "只保存在本机账本，不会自动上报；平台服务费 "
+                + format(facts.service_fee_percent(fee_bps), "g") + "%（"
+                + str(fee_bps) + "bp，以成交时服务端快照为准）。")
+        if confirm is not None and not confirm(text):
+            return ActionResult("已取消：没有改动任何价格", ok=False, effect="cancelled")
+        saved: list[str] = []
+        skipped: list[str] = []
+        try:
+            book = self._bids()
+            for model, values in wanted:
+                miss = str(values.get("price_in_cache_miss") or "")
+                hit = str(values.get("price_in_cache_hit") or "")
+                out = str(values.get("price_out") or "")
+                if not (miss and out):
+                    skipped.append(model)
+                    continue
+                book.set_prices(model, miss, hit or "0", out)
+                saved.append(model)
+        except (ValueError, RuntimeError) as exc:
+            return ActionResult("按建议价保存失败：" + str(exc), ok=False)
+        if not saved:
+            return ActionResult("云端建议价不完整（缺未命中或输出价）：没有改动任何价格",
+                                ok=False)
+        self._resume_token_plan_auto()
+        return ActionResult("已按云端建议价写入 " + str(len(saved)) + " 个模型的三价（只在本机，"
+                            + "未上报）" + (("；" + str(len(skipped)) + " 个缺建议价未改动")
+                                          if skipped else ""), effect="refresh")
+
+    def _act_token_plan_stop_share(self, *, confirm=None) -> ActionResult:
+        """#4（0.7.8）：模型行内「停止共享」= 撤这一行的底价（不再申报；模型与上游不变）。"""
+        model = str(self.selected.get("token_plan") or "").strip()
+        if not model:
+            return ActionResult("先在模型清单里选中一行，再点「停止共享」", ok=False)
+        text = ("停止共享「" + model + "」？\n\n"
+                "只会移除本机这一行的底价（下次上报不再带它，云端按 TTL 到期自动撤下）；"
+                "模型与上游接入都保持不变，随时可以再设价恢复共享。")
+        if confirm is not None and not confirm(text):
+            return ActionResult("已取消：没有改动任何价格", ok=False, effect="cancelled")
+        if self.cli is None:
+            return ActionResult("本机命令通道未接通：没有改动任何价格", ok=False)
+        try:
+            self.cli(["bid", "remove", "--model", model, "--json"])
+        except Exception as exc:                     # noqa: BLE001 - 失败要给人话
+            return ActionResult("停止共享失败：" + str(exc) + "（价格未改动）", ok=False)
+        self._resume_token_plan_auto()
+        return ActionResult("已停止共享「" + model + "」：本机底价已移除（下次上报不再带它）",
+                            effect="refresh")
+
+    def _act_token_plan_remove_upstream(self, *, confirm=None) -> ActionResult:
+        """#4（0.7.8 / 设计 04）：第 2 步底部「删除这个模型服务（停止共享）」。
+
+        二次确认 → ``djb upstream remove --id … --yes``（删上游 + 本地凭据）。危险动作。
+        """
+        plan = self.snapshot.get("token_plan")
+        upstreams = plan.get("upstreams") if isinstance(plan, Mapping) else None
+        identifiers = [str(item.get("id") or "") for item in (upstreams or [])
+                       if isinstance(item, Mapping) and item.get("id")]
+        target = str(self.selected.get("token_plan_upstream") or "").strip()
+        if target not in identifiers:
+            target = identifiers[0] if len(identifiers) == 1 else ""
+        if not target:
+            return ActionResult("先选中要删除的那条模型服务（上游）；" +
+                                ("有多条上游时必须先选中一条" if identifiers
+                                 else "当前还没有已保存的模型服务"), ok=False)
+        text = ("删除模型服务「" + target + "」？\n\n"
+                "这会同时删除本机保存的密钥（凭据）与该上游的模型清单；"
+                "它下面所有模型的共享都会停止，已上报的价格到期自动撤下。\n"
+                "删掉后要重新填地址与密钥才能再共享（不可撤销）。")
+        if confirm is not None and not confirm(text):
+            return ActionResult("已取消：没有删除任何内容", ok=False, effect="cancelled")
+        if self.cli is None:
+            return ActionResult("本机命令通道未接通：没有删除任何内容", ok=False)
+        try:
+            self.cli(["upstream", "remove", "--id", target, "--yes"])
+        except Exception as exc:                     # noqa: BLE001 - 失败要给人话
+            return ActionResult("删除失败：" + str(exc) + "（上游未改动）", ok=False)
+        self._resume_token_plan_auto()
+        return ActionResult("已删除模型服务「" + target + "」（上游与本地凭据已删除）",
+                            effect="refresh")
+
     def _act_token_plan_open_price_drawer(self, *, confirm=None) -> ActionResult:
         """第 3 步：打开当前行的三价抽屉（视图层 effect=price_drawer 渲染）。"""
         model = str(self.selected.get("token_plan") or "").strip()
@@ -1744,12 +1854,23 @@ class DesktopController:
             vector = (self._bids().vector_prices() or {}).get(model) or {}
         except Exception:
             vector = {}
+        # #4（0.7.8 / 设计 04）：弹窗里每格右边给「建议 x」+「按照推荐价格」按钮用
+        suggested: dict[str, str] = {}
+        plan = self.snapshot.get("token_plan")
+        bids = plan.get("bids") if isinstance(plan, Mapping) else None
+        cloud = bids.get("cloud") if isinstance(bids, Mapping) else None
+        if isinstance(cloud, Mapping) and str(cloud.get("state") or "") == "ok":
+            for row in cloud.get("models") or []:
+                if isinstance(row, Mapping) and str(row.get("model") or "") == model:
+                    suggested = _suggested_price_values(row)
+                    break
         return ActionResult("设置「" + model + "」的三价（未命中 / 命中 / 输出）。",
                             effect="price_drawer",
                             payload={"model": model,
                                      "price_in_cache_miss": str(vector.get("price_in_cache_miss") or ""),
                                      "price_in_cache_hit": str(vector.get("price_in_cache_hit") or ""),
-                                     "price_out": str(vector.get("price_out") or "")})
+                                     "price_out": str(vector.get("price_out") or ""),
+                                     "suggested": suggested})
 
     def _act_token_plan_preview_report(self, *, confirm=None) -> ActionResult:
         """预览「将上报什么」：把本地账本摊成契约形状（不发请求）。"""
@@ -2196,6 +2317,17 @@ class DesktopController:
 
     CONNECTIVITY_IDLE_TEXT = "还没测过：填好请求地址与密钥后点「① 测试联通」"
 
+    @staticmethod
+    def _connectivity_fingerprint(protocol: str, base_url: str, secret: str) -> str:
+        """#4（0.7.8）：联通结果的「这一条」指纹（协议 + 请求地址 + 密钥）。
+
+        设计 03：「改协议 / 地址 / 密钥任一字段 → 自动回到『还没测试过』」。
+        只存 hash，不存密钥本身；指纹只活在本进程内存里。
+        """
+        raw = "\n".join((str(protocol or "").strip(), str(base_url or "").strip().rstrip("/"),
+                         str(secret or "").strip()))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
     def connectivity_state(self) -> dict[str, Any]:
         """视图读的联通状态（永远有话说：没测过也有「下一步」）。"""
         state = dict(self.connectivity or {})
@@ -2203,7 +2335,21 @@ class DesktopController:
             return {"state": "idle", "text": self.CONNECTIVITY_IDLE_TEXT,
                     "next": "点上面「① 测试联通」即可（只探活，不保存）",
                     "at": "", "target": ""}
+        # #4（0.7.8 / 设计 03）：字段改过 → 旧结果作废，回到「还没测试过」。
+        if state.get("state") in ("ok", "fail") and state.get("fingerprint"):
+            current = self._connectivity_fingerprint(
+                str(self.drafts.get("protocol") or ""),
+                str(self.drafts.get("base_url") or ""),
+                str(self.drafts.get("upstream_secret") or ""))
+            if current != str(state.get("fingerprint")):
+                return {"state": "idle", "text": "还没测试过（字段改过了）",
+                        "next": "点密钥右边的「测试联通性」重新测一次（只探活，不保存）",
+                        "at": "", "target": ""}
         return state
+
+    def _act_token_plan_test_connectivity_inline(self, *, confirm=None) -> ActionResult:
+        """#4（0.7.8）：密钥行内「测试联通性 / 重新测试 / 重试」——同一段实现、另一个按钮位。"""
+        return self._act_token_plan_test_connectivity(confirm=confirm)
 
     def _act_token_plan_test_connectivity(self, *, confirm=None) -> ActionResult:
         """「测试联通性」：**先回状态、再干活**（R2.1 ③：点击 200ms 内必须有文字变化）。
@@ -2226,12 +2372,14 @@ class DesktopController:
             return ActionResult("暂不可用（当前数据源不支持联通测试）", ok=False)
         if str((self.connectivity or {}).get("state") or "") == "running":
             return ActionResult("正在测试这一条，稍等（结果出来会自动更新）", ok=True)
-        payload = {"base_url": base_url, "protocol": protocol, "secret": secret}
+        fingerprint = self._connectivity_fingerprint(protocol, base_url, secret)
+        payload = {"base_url": base_url, "protocol": protocol, "secret": secret,
+                   "fingerprint": fingerprint}
         target = _host_of(base_url)
         self.connectivity = {"state": "running", "target": target,
                              "text": "进行中：正在连接 " + target + " …",
                              "next": "通常 10 秒内出结果；失败会给下一步（地址/密钥/协议）",
-                             "at": _now_iso()}
+                             "at": _now_iso(), "fingerprint": fingerprint}
         via = self.connectivity_via
         started = False
         if via is not None:
@@ -2249,6 +2397,8 @@ class DesktopController:
         base_url = str(payload.get("base_url") or "").strip()
         protocol = str(payload.get("protocol") or "").strip()
         secret = str(payload.get("secret") or "").strip()
+        self._connectivity_fp = str(payload.get("fingerprint")
+                                    or self._connectivity_fingerprint(protocol, base_url, secret))
         target = _host_of(base_url)
         fn = getattr(self.source, "discover_upstream_models", None)
         if not callable(fn):
@@ -2295,7 +2445,11 @@ class DesktopController:
     def _finish_connectivity(self, state: str, target: str, text: str, next_step: str,
                             **extra: Any) -> ActionResult:
         self.connectivity = {"state": state, "target": target, "text": text,
-                             "next": next_step, "at": _now_iso(), **extra}
+                             "next": next_step, "at": _now_iso(),
+                             "fingerprint": str(getattr(self, "_connectivity_fp", "") or
+                                                (self.connectivity or {}).get("fingerprint")
+                                                or ""),
+                             **extra}
         # 2026-12-18 Windows 真机（CHG-20261217-07 F4）：worker 结束时只写 connectivity
         # 不改 message → 成功后没有 sticky error 兜底，_update_status() 拿旧 message
         # （「进行中：正在连接 …」）把 toast 盖掉，状态栏永远停在「进行中」。
