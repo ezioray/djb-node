@@ -2459,7 +2459,11 @@ def _token_plan(snapshot: Snapshot) -> View:
         step = int(plan.get("step") or 0)
     except (TypeError, ValueError):
         step = 0
-    if step not in (0, 1, 2, 3, 4, 5):
+    if step not in (0, 1, 2, 3, 4, 5, 6):
+        step = 0
+    # #5（0.7.8）：贡献显示页的本机状态（controller 内存；没有 = 还没开始共享）
+    contrib = plan.get("contrib") if isinstance(plan.get("contrib"), Mapping) else {}
+    if step == 6 and not contrib:
         step = 0
     # TOKENPLAN v1 开关（默认关）：关 → 强制走 0.6.x 旧单页；开 → 五步向导默认。
     ui_v2 = bool(plan.get("ui_v2"))
@@ -2624,7 +2628,7 @@ def _token_plan(snapshot: Snapshot) -> View:
         if show_all:
             step = 0
         elif not step_explicit:
-            step = recommended_step
+            step = 6 if contrib else recommended_step
     preview = bids.get("preview") if isinstance(bids.get("preview"), Mapping) else {}
     preview_models = [item for item in (preview.get("models") or [])
                       if isinstance(item, Mapping)]
@@ -2663,6 +2667,9 @@ def _token_plan(snapshot: Snapshot) -> View:
                                                   or "还有未定价模型：先补价再共享")),
             ),
         )
+    # #5（0.7.8 / 设计 05）：上报成功后的第 6 屏「贡献显示」（不再回推荐步）。
+    if ui_v2 and contrib and step == 6:
+        return _token_plan_contrib_view(snapshot, plan, contrib)
     fields = (
         Field("协议", str(plan.get("protocol") or ""), key="protocol", editable=True,
               choices=tuple(facts.UPSTREAM_PROTOCOLS),
@@ -3005,7 +3012,11 @@ def _token_plan(snapshot: Snapshot) -> View:
         step_tabs = tuple(StepTab(label=item.label, action=item.key,
                                   active=(index == step))
                           for index, item in enumerate(_TOKEN_PLAN_STEP_TABS, start=1))
-        heading = "第 " + str(step) + " 步 · " + _TOKEN_PLAN_STEP_TITLES[step]
+        if contrib:
+            step_tabs = step_tabs + (StepTab(label="⑥ 贡献显示",
+                                             action="token_plan.contrib.show",
+                                             active=(step == 6)),)
+        heading = "第 " + str(step) + " 步 · " + _TOKEN_PLAN_STEP_TITLES.get(step, "")
         # 0.7.8 / #4：原 wizard_step 字段的「推荐步骤」说明搬到页脚（字段已随「操作指引」一起删）
         notes.append(
             ("当前是推荐步骤（完成后会自动进入下一步）" if step == recommended_step else
@@ -3040,6 +3051,272 @@ def _token_plan(snapshot: Snapshot) -> View:
         actions=visible_actions,
         unavailable=_missing(snapshot, ("token_plan",)),
         notes=tuple(notes),
+    )
+
+
+# ── #5（0.7.8 / 设计 05）：贡献显示页（第 6 屏）─────────────────────────────────
+#: 7 态的状态字与颜色（判定在 :func:`_token_plan_contrib_view`；顺序即判定优先级）。
+CONTRIB_STATE_TEXT: dict[str, tuple[str, str]] = {
+    "starting": ("上报中", "amber"),
+    "sharing": ("正在共享", "mint"),
+    "paused": ("已暂停", "amber"),
+    "stopped": ("已停止", "muted"),
+    "expired": ("已到期", "amber"),
+    "gated": ("门控中", "amber"),
+    "offline": ("离线", "red"),
+}
+
+
+def _contrib_clock(epoch: Any) -> str:
+    """epoch 秒 → 本地 ``HH:MM:SS``；解析不了给 ``—``（不猜）。"""
+    try:
+        return datetime.fromtimestamp(float(epoch)).strftime("%H:%M:%S")
+    except (TypeError, ValueError, OSError):
+        return "—"
+
+
+def _contrib_duration(seconds: Any) -> str:
+    """秒 → ``HH:MM:SS``（「已持续 00:03:12 / TTL 01:48」）；缺失给 ``—``。"""
+    try:
+        total = max(0, int(float(seconds)))
+    except (TypeError, ValueError):
+        return "—"
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return str(hours).zfill(2) + ":" + str(minutes).zfill(2) + ":" + str(secs).zfill(2)
+
+
+def _token_plan_contrib_view(snapshot: Snapshot, plan: Mapping[str, Any],
+                             contrib: Mapping[str, Any]) -> View:
+    """#5（0.7.8 / 设计 05）：第 6 屏「贡献显示」——7 态状态机 + 4 卡 + 实时调用清单。
+
+    数据全在本机：``status`` / ``token_plan`` / ``receipts`` / ``earnings``。不改账本、
+    不加契约字段；「今日 Tokens / 条数」由本机 receipts 的当日行汇总（不改 receipts 形状）。
+    """
+    now = datetime.now().timestamp()
+    status = _section(snapshot, "status")
+    receipts = _section(snapshot, "receipts")
+    earnings = _section(snapshot, "earnings")
+    receipt_rows = [row for row in (receipts.get("rows") or []) if isinstance(row, Mapping)]
+
+    def _epoch(key: str) -> float:
+        try:
+            return float(contrib.get(key) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    started_at = _epoch("started_at")
+    published_at = _epoch("published_at") or started_at
+    expires_at = _epoch("expires_at")
+    try:
+        ttl_s = int(contrib.get("ttl_s") or 0)
+    except (TypeError, ValueError):
+        ttl_s = 0
+    remaining = max(0.0, expires_at - now) if expires_at else 0.0
+    elapsed = max(0.0, now - started_at) if started_at else 0.0
+
+    report = plan.get("report") if isinstance(plan.get("report"), Mapping) else {}
+    report_state = str(report.get("state") or "idle")
+    status_state = str(status.get("state") or "")
+    status_ok = bool(snapshot.ok("status"))
+    accepting = status.get("accepting")
+    auto_report = plan.get("auto_report") if isinstance(plan.get("auto_report"), Mapping) else {}
+    auto_on = bool(auto_report.get("enabled"))
+    auto_text = str(auto_report.get("text") or ("已开启" if auto_on else "未开启"))
+
+    bids = plan.get("bids") if isinstance(plan.get("bids"), Mapping) else {}
+    bid_rows = _bid_rows(plan, bids)
+    total_models = len(bid_rows)
+    priced = sum(1 for row in bid_rows
+                 if row.cells[4] != "未设价" or row.cells[7] != "未设价")
+    announceable = sum(1 for row in bid_rows if row.cells[3].startswith(MARK_DONE))
+    reported_models = len([name for name in (contrib.get("models") or [])
+                           if str(name or "").strip()])
+    model_count = reported_models or priced
+    total_for_cards = total_models or model_count
+
+    # ── 7 态判定：starting → stopped → expired → paused → offline → gated → sharing
+    if report_state == "running":
+        state = "starting"
+    elif bool(contrib.get("stopped")):
+        state = "stopped"
+    elif expires_at and now >= expires_at:
+        state = "expired"
+    elif bool(contrib.get("paused")) or (
+            status_state == "paused" and str(status.get("reason") or "") == "user_paused"):
+        state = "paused"
+    elif (not status_ok) or status_state != "online":
+        state = "offline"
+    elif total_models and announceable == 0:
+        state = "gated"
+    else:
+        state = "sharing"
+    state_label, state_tone = CONTRIB_STATE_TEXT[state]
+    uplink = {"starting": "上报中…", "sharing": "已上线", "paused": "已暂停接单",
+              "stopped": "已停止", "expired": "已到期", "gated": "门控中",
+              "offline": "daemon 离线"}[state]
+    strip_bits = [uplink, str(model_count) + " 个模型"]
+    if state in ("sharing", "paused"):
+        strip_bits.append("报价 TTL " + _contrib_duration(remaining))
+        strip_bits.append("已持续 " + _contrib_duration(elapsed))
+    strip_meta = " · ".join(strip_bits)
+    if state == "starting":
+        line = (str(report.get("text") or "") or
+                ("正在上报 " + str(model_count) + " 个模型到云端…（通常几秒内完成）"))
+    elif state == "sharing":
+        line = "正在共享：报价已上线，网关会把符合条件的请求路由到这台电脑。"
+    elif state == "paused":
+        line = "已暂停接单：在途任务照常完成，服务没有停止；点「继续共享」立刻恢复接单。"
+    elif state == "stopped":
+        line = "已停止共享：不再续期、不再接新任务；已上报的报价到期后自动撤下。"
+    elif state == "expired":
+        line = "报价已到期（TTL 走完）：云端已自动撤下，不再接新任务。"
+    elif state == "gated":
+        line = "门控：可公告模型为 0（探针未通过 / 还没公告模型）——网关不会把请求路由过来。"
+    else:
+        line = ("daemon 没在运行（或状态读不到）：这台电脑现在收不到任务。"
+                + ("" if status_ok else "（状态暂不可用）"))
+
+    # ── 动作：顶部条 = 当前态的「下一步」+ 暂停/停止/续期/收据；更多操作 = 持续共享开关
+    actions: list[Action] = []
+    if state in ("paused",):
+        actions.append(Action("token_plan.contrib.resume", "继续共享", primary=True,
+                              group="贡献显示"))
+    elif state in ("sharing", "starting"):
+        actions.append(Action("token_plan.contrib.pause", "暂停共享",
+                              primary=(state == "sharing"), group="贡献显示",
+                              enabled=(state == "sharing"),
+                              reason="正在上报，等结果出来再暂停" if state == "starting" else ""))
+    elif state in ("stopped", "expired"):
+        actions.append(Action("token_plan.contrib.restart", "重新开始共享", primary=True,
+                              group="贡献显示"))
+    elif state == "gated":
+        actions.append(Action("token_plan.contrib.goto_probe", "去看探针", primary=True,
+                              group="贡献显示", nav="models"))
+    else:                                            # offline
+        actions.append(Action("token_plan.contrib.retry", "重试", primary=True,
+                              group="贡献显示"))
+    actions.append(Action(
+        "token_plan.contrib.stop", "停止共享", danger=True, group="贡献显示",
+        enabled=state not in ("stopped", "expired", "starting"),
+        reason={"starting": "正在上报，等结果出来再停止",
+                "stopped": "已经停止共享了",
+                "expired": "报价已到期，无需再停"}.get(state, "")))
+    actions.append(Action(
+        "token_plan.contrib.extend", "立即续期", group="贡献显示",
+        enabled=state == "sharing",
+        reason={"starting": "正在上报，结果出来会自动更新到期时刻",
+                "paused": "先「继续共享」再续期",
+                "stopped": "已停止共享：点「重新开始共享」",
+                "expired": "已到期：点「重新开始共享」",
+                "gated": "门控中：先解决可公告模型（去看探针）",
+                "offline": "daemon 离线：先重试直到上线"}.get(state, "")))
+    actions.append(Action("token_plan.contrib.receipts", "查看收益收据", group="贡献显示",
+                          nav="receipts"))
+    actions.append(Action("token_plan.contrib.auto",
+                          ("关闭持续共享" if auto_on else "开启持续共享"),
+                          group="更多操作"))
+
+    # ── 实时调用清单：本机 receipts 最近 20 条（新的在上面）
+    stamped: list[tuple[float, Mapping[str, Any]]] = []
+    for row in receipt_rows:
+        moment = _parse_ts(row.get("created_at") or row.get("ts"))
+        stamped.append((moment.timestamp() if moment is not None else 0.0, row))
+    stamped.sort(key=lambda item: item[0], reverse=True)
+    table_rows: list[Row] = []
+    for epoch, row in stamped[:20]:
+        state_raw = str(row.get("state") or row.get("status") or "")
+        mark = (MARK_DONE if state_raw in ("accepted", "verified", "ok", "done", "settled")
+                else MARK_WAIT if state_raw in ("pending", "buffered", "recorded")
+                else MARK_FAIL if state_raw in ("rejected", "expired", "failed", "error")
+                else MARK_UNKNOWN)
+        label = str(row.get("state_text") or STATE_TEXT.get(state_raw, "") or state_raw
+                    or "待回执")
+        amount = str(row.get("amount") or row.get("amount_usd") or "—")
+        table_rows.append(Row(
+            (_contrib_clock(epoch) if epoch else "—",
+             str(row.get("model") or "—"),
+             _num(row.get("tokens") or row.get("tokens_total")),
+             mark + " " + label,
+             amount),
+            key=str(row.get("receipt_id") or row.get("id") or ""),
+            tone=tone_for_state(state_raw)))
+    table = Table(("时间", "模型", "Tokens", "状态", "金额"), tuple(table_rows),
+                  title="实时调用清单",
+                  note="每 3 秒本地刷新（今日收据缓存 60 秒）；新调用会出现在最上面。",
+                  empty=("还没调用：报价已发出，正在等网关把第一条请求路由到这台电脑；"
+                         "有调用后会自动出现在这里（不用刷新）。"))
+
+    # ── 4 张卡（今日 tokens / 条数从本机 receipts 当日行汇总；读不到说读不到，不补 0）
+    day_start = datetime.now().replace(hour=0, minute=0, second=0,
+                                       microsecond=0).timestamp()
+
+    def _tokens(row: Mapping[str, Any]) -> int:
+        try:
+            return int(float(row.get("tokens") or row.get("tokens_total") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    today_rows = [row for epoch, row in stamped if epoch and epoch >= day_start]
+    today_tokens = sum(_tokens(row) for row in today_rows)
+    hour_tokens = sum(_tokens(row) for epoch, row in stamped if epoch >= now - 3600)
+    receipts_ok = bool(snapshot.ok("receipts"))
+    today_amount = str(earnings.get("today") or "").strip()
+    currency = str(earnings.get("currency") or "USDT")
+    fee_pct = format(facts.service_fee_percent(_plan_fee_bps(plan)), "g")
+    settled_flag = earnings.get("settled") not in (None, "")
+    latest_epoch, latest_row = stamped[0] if stamped else (0.0, {})
+    if latest_epoch:
+        last_call = _ago(max(0, int(now - latest_epoch)))
+        last_meta = (str(latest_row.get("model") or "—") + " · "
+                     + _num(latest_row.get("tokens") or latest_row.get("tokens_total"))
+                     + " tok")
+    else:
+        last_call, last_meta = "—", "还没有调用"
+    cards = (
+        Card("共享状态", state_label, strip_meta, state_tone),
+        Card("今日 Tokens",
+             (_num(today_tokens) if receipts_ok else UNAVAILABLE),
+             (("近 1 小时 +" + _num(hour_tokens)) if receipts_ok
+              else "本机收据读不到：稍后刷新"),
+             "mint" if today_tokens else "muted"),
+        Card("今日收益", (today_amount + " " + currency) if today_amount else UNAVAILABLE,
+             "费率 " + fee_pct + "% · " + ("已结算" if settled_flag else "以结算页为准"),
+             "mint" if today_amount else "muted"),
+        Card("共享模型", str(priced) + " / " + str(total_for_cards),
+             ("全部已设价" if total_for_cards and priced == total_for_cards
+              else (str(max(0, total_for_cards - priced)) + " 个未设价")
+              if total_for_cards else "还没有模型"),
+             "mint" if total_for_cards and priced == total_for_cards else "amber"),
+        Card("最近调用", last_call, last_meta, "mint" if latest_epoch else "muted"),
+    )
+
+    node = plan.get("node") if isinstance(plan.get("node"), Mapping) else {}
+    node_id = str(node.get("node_id") or "")
+    preset = str(plan.get("preset") or "")
+    accepting_text = ({True: "接单中", False: "未接单"}.get(accepting, "接单未确认")
+                      if isinstance(accepting, bool) else "接单未确认")
+    notes = (
+        line,
+        "共享概况：报价提交 " + _contrib_clock(published_at) + " · 到期 "
+        + _contrib_clock(expires_at) + "（TTL 剩 " + _contrib_duration(remaining) + "）",
+        "持续共享（自动续期）：" + ("开" if auto_on else "关") + " · 关闭后到期自动撤下（"
+        + auto_text + "）",
+        "本机状态：" + (status_state or "未知") + " · " + accepting_text
+        + " · 档位 " + (preset or "—")
+        + (" · 节点 " + mask_node_id(node_id) if node_id else ""),
+        "「暂停只停接新任务，不停服务」·「停止共享 = 不续期 + 暂停接单，已上报的报价到期自动撤下（要确认）」",
+        "数据都在本机（status / token_plan / receipts / earnings）；3 秒本地刷新，不打服务器。",
+    )
+    step_tabs = tuple(StepTab(label=item.label, action=item.key, active=False)
+                      for item in _TOKEN_PLAN_STEP_TABS) + (
+        StepTab(label="⑥ 贡献显示", action="token_plan.contrib.show", active=True),)
+    return View(
+        key="token_plan", title="贡献显示",
+        subtitle="共享状态、实时调用清单与共享概况（全在本机，不改账本）。",
+        steps=step_tabs, heading="第 6 步 · 贡献显示",
+        cards=cards, table=table, actions=tuple(actions), notes=tuple(notes),
+        unavailable=_missing(snapshot, ("token_plan",)),
     )
 
 

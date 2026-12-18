@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import os
+import time
 import re
 from pathlib import Path
 from typing import Any, Iterable
@@ -36,10 +37,10 @@ pytest.importorskip("tkinter")
 
 #: 审计口径的 ``Action(...)`` 调用点唯一 key（DEV-HO-20261201-01 附录 A.6 / raw/10）。
 #: 0.7.1 = 0.6.9 的 44 个 + 0.7.0 token plan 五步向导的 11 个（confirm/step/auto_report 等）。
-EXPECTED_ACTION_CALL_KEYS = 63
+EXPECTED_ACTION_CALL_KEYS = 72
 #: 再加上走 ``copy_action()`` 统一组件的 6 个复制动作（access/account×3/bench/logs），实际可点动作 62 个。
 #: 0.7.8：+1 ``agent.copy_prompt``（A2 提示词回流，CR-20261208）；+1 ``receipts.refresh``（#9）。
-EXPECTED_TOTAL_KEYS = 69
+EXPECTED_TOTAL_KEYS = 78
 
 #: 有 controller handler、但 views 里**没有动作入口**的键（审计 2026-12-13 P3）。
 #: 选择「登记 + 说明」而不是删除：前三条都是**旧入口键**，删掉会让既有自动化与回归用例
@@ -221,6 +222,37 @@ def _token_plan_state_actions() -> list[Action]:
     return actions
 
 
+def _contrib_actions() -> list[Action]:
+    """#5（0.7.8）：第 6 屏「贡献显示」7 态的动作（demo 快照没有 contrib，单独造）。"""
+    actions: list[Action] = []
+    base = dict(app_mod.demo_snapshot().sections)
+    now = time.time()
+    for state in ("sharing", "starting", "paused", "stopped", "expired", "gated",
+                  "offline"):
+        sections = dict(base)
+        plan = dict(sections.get("token_plan") or {})
+        plan.update({
+            "ui_v2": True, "step": 6, "step_explicit": True, "confirm_open": False,
+            "models": [{"model": "claude-opus-5", "upstream_id": "up_1",
+                        "canonical": "claude-opus-5", "enabled": True,
+                        "announceable": state != "gated"}],
+            "auto_report": {"enabled": state == "sharing", "text": "已开启持续共享"},
+            "report": {"state": "running" if state == "starting" else "ok", "text": ""},
+            "contrib": {
+                "started_at": now - 192, "published_at": now - 192,
+                "expires_at": (now - 30) if state == "expired" else now + 108,
+                "ttl_s": 120, "models": ["claude-opus-5"],
+                "auto": state == "sharing", "paused": state == "paused",
+                "stopped": state == "stopped",
+            },
+        })
+        sections["token_plan"] = plan
+        if state == "offline":
+            sections["status"] = {"state": "stopped", "accepting": False}
+        actions.extend(build_view("token_plan", Snapshot(sections=sections)).actions)
+    return actions
+
+
 def _update_actions() -> list[Action]:
     actions: list[Action] = []
     base = dict(app_mod.demo_snapshot().sections)
@@ -345,8 +377,8 @@ def test_every_action_key_is_clicked_and_never_silent(tmp_path):
     application, _controller, recorder = _make_app(tmp_path)
     try:
         catalog = _unique([*_all_demo_actions(), *_onboarding_actions(),
-                           *_token_plan_state_actions(), *_update_actions(),
-                           *_EXTRA_ACTIONS])
+                           *_token_plan_state_actions(), *_contrib_actions(),
+                           *_update_actions(), *_EXTRA_ACTIONS])
         expected = set(_static_action_keys())
         assert set(catalog) == expected, (
             "click smoke 覆盖的键与 views.py 静态清单不一致；缺="

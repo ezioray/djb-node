@@ -373,6 +373,10 @@ class DesktopController:
     token_plan_show_all: bool = False
     #: True = 正在看「开始共享」独立确认页（TOKENPLAN v1，仅 ui_v2 开时使用）。
     token_plan_confirm: bool = False
+    #: #5（0.7.8 / 设计 05）：贡献显示页（第 6 屏）的本机状态。只在**本进程内存**里，
+    #: 不落盘、不改账本/契约；形状：``{started_at, published_at, expires_at, ttl_s,
+    #: models, auto, paused, stopped}``（时间都是 epoch 秒）。重启后自然回到普通向导。
+    token_plan_contrib: dict[str, Any] | None = None
     #: CR-20261119-CLIENT-TOKENPLAN-NOOP F3：最近一次「读取模型清单」的**人话结论**
     #: （读到几个 + 有没有落成上游）。写进视图 note，不再依赖会被下一次刷新播报覆盖的状态条。
     discover_message: str = ""
@@ -496,6 +500,7 @@ class DesktopController:
             merged_plan["step_explicit"] = bool(self.token_plan_step_explicit)
             merged_plan["show_all"] = bool(self.token_plan_show_all)
             merged_plan["confirm_open"] = bool(self.token_plan_confirm)
+            merged_plan["contrib"] = dict(self.token_plan_contrib) if self.token_plan_contrib else {}
             # TOKENPLAN v1（默认关）：关 → 视图走 0.6.x 旧单页；开 → 五步向导 + 1 主 1 次
             merged_plan["ui_v2"] = self.tokenplan_ui_v2_enabled()
             try:
@@ -1912,10 +1917,16 @@ class DesktopController:
         return ActionResult("已返回第 5 步：开始共享。", effect="refresh")
 
     def _act_token_plan_confirm_share(self, *, confirm=None) -> ActionResult:
-        """确认页的「确认开始共享」：跳过重复弹窗，直接走一次性上报。"""
+        """确认页的「确认开始共享」：弹**一次**「开始共享？」确认 → 一次性上报（#5）。
+
+        设计 05 的入口：点「确认开始共享」→ 弹窗「开始共享？」（N 模型 · TTL · 可停止）→
+        上报 → 进贡献显示页（第 6 屏）。在 Tk 里 ``confirm`` 就是模态确认框；
+        没有 confirm 通道（单测/CLI）时保持旧的「直接上报」行为。
+        """
         self.token_plan_confirm = False
-        return self._act_token_plan_report(confirm=lambda _message: True,
-                                          from_confirm_page=True)
+        return self._act_token_plan_report(
+            confirm=confirm if confirm is not None else (lambda _message: True),
+            from_confirm_page=True)
 
     def _act_token_plan_report(self, *, confirm=None,
                                from_confirm_page: bool = False) -> ActionResult:
@@ -2068,8 +2079,39 @@ class DesktopController:
                             count=result.total, created=result.created,
                             reused=result.reused, failed=result.failed)
         if result.ok:
+            # #5（0.7.8 / 设计 05）：确认后上报成功 → 写 token_plan.contrib → 切第 6 屏
+            # （「不再回推荐步」：直接落贡献显示页；数据只在内存，不改账本/契约）。
+            self._mark_contrib_started(plan=plan, result=result)
             self._resume_token_plan_auto()
+            self._go_step(6)
         return ActionResult(text, ok=result.ok)
+
+    def _mark_contrib_started(self, *, plan: Any = None, result: Any = None) -> None:
+        """#5（0.7.8）：记下「这一轮开始共享」——第 6 屏贡献显示页的状态源头。"""
+        now = time.time()
+        try:
+            ttl_s = int(getattr(plan, "ttl_s", 0) or 0)
+        except (TypeError, ValueError):
+            ttl_s = 0
+        models = [str(getattr(row, "model", "") or "")
+                  for row in (getattr(plan, "rows", None) or [])]
+        models = [name for name in models if name]
+        expires_ts = 0.0
+        raw = str(getattr(result, "expires_at", "") or "")
+        if raw:
+            from ..util import parse_iso
+            moment = parse_iso(raw)
+            if moment is not None:
+                expires_ts = moment.timestamp()
+        if expires_ts <= now:
+            expires_ts = now + ttl_s
+        auto = bool(self.auto_report_state().get("enabled"))
+        self.token_plan_contrib = {
+            "started_at": now, "published_at": now,
+            "expires_at": expires_ts, "ttl_s": ttl_s,
+            "models": models, "auto": auto,
+            "paused": False, "stopped": False,
+        }
 
     def set_bid_report(self, state: str, text: str, **extra: Any) -> None:
         """写一次性上报的界面状态（唯一来源；视图只读，状态条被刷新覆盖也不丢）。"""
@@ -2234,8 +2276,8 @@ class DesktopController:
 
     def _go_step(self, step: int) -> ActionResult:
         value = int(step)
-        if value not in (0, 1, 2, 3, 4, 5):
-            return ActionResult("步骤只能是 0–5。", ok=False)
+        if value not in (0, 1, 2, 3, 4, 5, 6):
+            return ActionResult("步骤只能是 0–6。", ok=False)
         if value == 0:
             # 「显示全部」不是手动锁步：只是展开完整页面，自动步骤仍可继续推荐/推进。
             self.token_plan_step = 0
@@ -2249,6 +2291,8 @@ class DesktopController:
             self.token_plan_confirm = False
         if value == 0:
             return ActionResult("已显示完整页面（不会锁住自动步骤）。", effect="refresh")
+        if value == 6:
+            return ActionResult("已回到贡献显示页（第 6 步）。", effect="refresh")
         return ActionResult("已切到第 " + str(value) + " 步（只显示这一步要填的内容）。",
                             effect="refresh")
 
@@ -2275,6 +2319,91 @@ class DesktopController:
 
     def _act_token_plan_step_all(self, *, confirm=None) -> ActionResult:
         return self._go_step(0)
+
+    # ── #5（0.7.8 / 设计 05）：贡献显示页（第 6 屏）的 5 个动作 + 2 个兜底
+    def _act_token_plan_contrib_show(self, *, confirm=None) -> ActionResult:
+        """顶部第 6 颗 tab「⑥ 贡献显示」：回到贡献页（只在已经开始共享后存在）。"""
+        if not self.token_plan_contrib:
+            return ActionResult("还没开始共享：先在第 5 步点「确认开始共享」上报底价。",
+                                ok=False)
+        return self._go_step(6)
+
+    def _act_token_plan_contrib_pause(self, *, confirm=None) -> ActionResult:
+        """暂停共享：只停接新任务，不停服务（复用 yield 的 ``_control`` 路径，口径不分叉）。"""
+        outcome = self._control("pause",
+                                confirm if confirm is not None else (lambda _m: True))
+        if outcome.ok and self.token_plan_contrib:
+            self.token_plan_contrib["paused"] = True
+            self.token_plan_contrib["stopped"] = False
+        return outcome
+
+    def _act_token_plan_contrib_resume(self, *, confirm=None) -> ActionResult:
+        """继续共享：恢复用户暂停（与托盘/让路页同一个 ``_control("resume")``）。"""
+        outcome = self._control("resume",
+                                confirm if confirm is not None else (lambda _m: True))
+        if outcome.ok and self.token_plan_contrib:
+            self.token_plan_contrib["paused"] = False
+        return outcome
+
+    def _act_token_plan_contrib_extend(self, *, confirm=None) -> ActionResult:
+        """立即续期：马上再报一轮（走一次性上报的预检 + 确认；成功会刷新到期时刻）。"""
+        return self._act_token_plan_report(
+            confirm=confirm if confirm is not None else (lambda _m: True),
+            from_confirm_page=True)
+
+    def _act_token_plan_contrib_stop(self, *, confirm=None) -> ActionResult:
+        """停止共享：关持续共享（不续期）+ 暂停接单；已上报报价到期自动撤下。
+
+        **诚实边界**：契约里没有「撤回报价」接口（不改契约），所以已发出的报价只能在
+        TTL 到期后由云端撤下——文案如实说，不许假装立刻撤回。
+        """
+        text = ("停止共享？\n\n"
+                "· 关闭持续共享（不再自动续期；本来没开就不动）\n"
+                "· 暂停接新任务（在途任务按现有护栏处理，不停止服务）\n"
+                "已上报的报价到期后由云端自动撤下（没有立即撤回的接口）；"
+                "之后随时可以「重新开始共享」。")
+        if confirm is not None and not confirm(text):
+            return ActionResult("已取消：仍在共享（没有改动任何内容）", ok=False,
+                                effect="cancelled")
+        steps: list[str] = []
+        if self.auto_report_state().get("enabled"):
+            off = self._set_auto_report(False)
+            steps.append("已关闭持续共享" if off.ok else ("持续共享没关成：" + off.message))
+        paused = self._control("pause", lambda _m: True)
+        steps.append("已暂停接新任务" if paused.ok
+                     else ("暂停接单未确认（" + paused.message + "）"))
+        if self.token_plan_contrib:
+            self.token_plan_contrib["stopped"] = True
+            self.token_plan_contrib["paused"] = False
+            self.token_plan_contrib["auto"] = False
+        return ActionResult("已停止共享：" + "；".join(steps)
+                            + "。已上报的报价到期后自动撤下。", effect="refresh")
+
+    def _act_token_plan_contrib_auto(self, *, confirm=None) -> ActionResult:
+        """「持续共享（自动续期）」开关：与第 5 步的 enable/disable_auto_report 同一个写盘口。"""
+        enabled = bool(self.auto_report_state().get("enabled"))
+        result = self._set_auto_report(not enabled)
+        if result.ok and self.token_plan_contrib:
+            self.token_plan_contrib["auto"] = not enabled
+        return result
+
+    def _act_token_plan_contrib_retry(self, *, confirm=None) -> ActionResult:
+        """离线 / 状态读不到时的「重试」：立刻重读状态（不动报价、不动账本）。"""
+        self.request_refresh(None)
+        return ActionResult("已重新读取状态：还是离线就按提示启动 daemon（本机设置 → 启动）。",
+                            effect="refresh")
+
+    def _act_token_plan_contrib_restart(self, *, confirm=None) -> ActionResult:
+        """从「已停止 / 已到期」重新开始：清停止标记 → 回到第 5 步确认页（**不自动重发**）。"""
+        if self.token_plan_contrib:
+            self.token_plan_contrib["stopped"] = False
+            self.token_plan_contrib["paused"] = False
+        self.token_plan_step = 5
+        self.token_plan_step_explicit = True
+        self.token_plan_show_all = False
+        self.token_plan_confirm = True
+        return ActionResult("已回到第 5 步「确认开始共享」：核对后点「确认开始共享」才会重新上报"
+                            "（不会自动重发）。", effect="refresh")
 
     def _act_token_plan_add_upstream(self, *, confirm=None) -> ActionResult:
         """E（RC14 IA 拆分）：「添加上游」不再跳到「本机设置」（那里根本不能加）。

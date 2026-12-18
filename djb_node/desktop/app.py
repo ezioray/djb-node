@@ -425,6 +425,9 @@ class DesktopApp:
         self._theme_name = dual.load(self._prefs_home)
         #: RC15-039 #4：自动刷新（本机偏好，默认开）。关掉之后**一个定时器都不留**。
         self._auto_timer: Any = None
+        #: #5（0.7.8）：贡献显示页（第 6 屏）的 3 秒本地 tick / 进场 toast 标记
+        self._contrib_tick_job: Any = None
+        self._contrib_notice_shown: bool = False
         self._refresh_quiet = False          # 自动刷新：不弹 toast、不抢状态栏
         self._last_input = time.monotonic()
         try:
@@ -3551,6 +3554,52 @@ class DesktopApp:
             self._render_table(view.table)
         for extra in view.tables:                     # RC14 D：模型与探针页的第二张表
             self._render_table(extra, primary=False)
+        self._note_contrib_page(view)
+
+    def _note_contrib_page(self, view: Any) -> None:
+        """#5（0.7.8 / 设计 05）：进第 6 屏「贡献显示」→ toast「已开始共享」+ 3 秒本地 tick。"""
+        heading = str(getattr(view, "heading", "") or "")
+        on_contrib = (str(getattr(view, "key", "")) == "token_plan"
+                      and heading.startswith("第 6 步"))
+        if not on_contrib:
+            self._contrib_notice_shown = False
+            self._cancel_contrib_tick()
+            return
+        if not self._contrib_notice_shown:
+            self._contrib_notice_shown = True
+            self._toast("已开始共享", ok=True)
+        self._schedule_contrib_tick()
+
+    def _schedule_contrib_tick(self) -> None:
+        """3 秒本地 tick 只排一个定时器；窗口销毁前由 stop() 取消。"""
+        if getattr(self, "_contrib_tick_job", None) is not None:
+            return
+        root = self._root
+        if not callable(getattr(root, "after", None)):
+            return
+        try:
+            self._contrib_tick_job = root.after(3000, self._contrib_tick)
+        except Exception:                            # pragma: no cover - 控件已销毁
+            self._contrib_tick_job = None
+
+    def _cancel_contrib_tick(self) -> None:
+        job = getattr(self, "_contrib_tick_job", None)
+        if job is None:
+            return
+        try:
+            self._root.after_cancel(job)
+        except Exception:                            # pragma: no cover - 已触发/已销毁
+            pass
+        self._contrib_tick_job = None
+
+    def _contrib_tick(self) -> None:
+        """3 秒本地 tick：只刷 receipts（走缓存，不打服务器），别的一律不动。"""
+        self._contrib_tick_job = None
+        view = getattr(self, "_last_view", None)
+        heading = str(getattr(view, "heading", "") or "") if view is not None else ""
+        if heading.startswith("第 6 步") and not self._has_unsaved_edits():
+            self._start_quiet_refresh(("receipts",))
+        self._schedule_contrib_tick()
 
     def _render_steps(self, steps: Sequence[Any]) -> None:
         """#4（0.7.8 / 设计 03）：顶部步骤 tab 行——tab 就是导航，当前步高亮。
@@ -5326,6 +5375,7 @@ class DesktopApp:
                 pass
             self._a11y = None
         self._cancel_auto_refresh()          # 自动刷新不许在关窗后继续排下一次
+        self._cancel_contrib_tick()          # #5：贡献显示页 3 秒 tick 也不许在关窗后继续
         self._cancel_fade()                  # 淡入/主题渐变的 after 也要取消：
         for name in ("_scroll_restore_job", "_pending_scroll_clear_job"):
             job = getattr(self, name, None)
