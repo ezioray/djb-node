@@ -761,10 +761,10 @@ class LocalDataSource:
         绝不把旧 key 客户端留给调用方（旧行为：401 直到重启客户端）。
         """
         if self._cloud is not None:
-            if self._cloud_injected:
+            if getattr(self, "_cloud_injected", False):
                 return self._cloud
             current = self._credential_fingerprint()
-            if not current or current == self._cloud_key:
+            if not current or current == getattr(self, "_cloud_key", ""):
                 return self._cloud
             # 凭据已变更：清掉旧客户端，下面同一轮里按新凭据重建
             self._cloud = None
