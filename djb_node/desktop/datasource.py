@@ -744,6 +744,15 @@ class LocalDataSource:
             self._cloud = None
         return self._cloud
 
+    @property
+    def cloud(self) -> Any | None:
+        """云端客户端（惰性装配）。RM-090 D4：桌面端设备码绑定读的就是这个属性——
+        `controller._device_client()` 用 `getattr(source, "cloud", None)`；此前只有
+        `_cloud`/`_ensure_cloud()`，没有公开的 `cloud` → 永远 None →
+        「绑定服务未开通（当前数据源没有云端客户端）」，云端一次 `/node/binding/device`
+        都收不到。没登录/没凭据时照旧返回 None（`_ensure_cloud` 的语义不变）。"""
+        return self._ensure_cloud()
+
     def _no_cloud_reason(self) -> str:
         """没登录节点时的原因：区分「本机还没注册」与「注册了但没绑定账号」。"""
         node_id = ""

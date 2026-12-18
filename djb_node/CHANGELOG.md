@@ -6,6 +6,22 @@
 > `VERSION.txt` 是**构建期生成**的（built_at / commit / platform），由 `ops/release/build/*` 写入包内，
 > 仓库里不手写 —— 手写一份静态文件会被误读成构建时间。
 
+## 0.7.7 · 2026-12-18
+
+**正常用户绑定闭环修复（CHG-20261218-02 / RM-090 D1·D4）**。无协议契约变更（根
+`spec/openapi.yaml` 1.23.0 不变）。
+
+- **D1a**：`recover_binding()` 成功后 `request_refresh(("account", "status"))`——
+  以前只刷 account，快照 `status.reason=credential_invalid` 残留 → 再点「手输绑定码」/
+  「在浏览器确认绑定」又被 `_binding_key_invalid()` 打回 `auth --recover`（真机 5 连）。
+- **D1b**：daemon `_sync_reloaded_credentials()` 在 `client_key` 变更后清零
+  `_consecutive_failures` / `_forbidden_failures`，`_next_heartbeat_at = now`——以前密钥
+  换了也要等退避到点才重新心跳（真机 14 分钟）。
+- **D4**：`LocalDataSource.cloud` 属性（`_ensure_cloud()` 惰性装配）——桌面端
+  `_device_client()` 以前 `getattr(source, "cloud", None)` 永远 None →
+  「绑定服务未开通（当前数据源没有云端客户端）」。
+- **测试**：新增 `tests/test_client_077_20261218.py`（3 条）。
+
 ## 0.7.6 · 2026-12-18
 
 **Token Plan 五步向导 UI 更新 + 本对话热修（REL-20261218-RM-088）**。无协议契约变更

@@ -569,13 +569,13 @@ def test_views_fee_hint_uses_snapshot_and_default():
 
 
 # ─────────────────────────────────────────────── 版本 / 契约不动
-def test_client_version_is_0_7_6_and_contract_untouched():
+def test_client_version_is_0_7_7_and_contract_untouched():
     from djb_node import __version__
 
-    assert __version__ == "0.7.6"
-    assert facts.CLIENT_VERSION == "0.7.6"
+    assert __version__ == "0.7.7"
+    assert facts.CLIENT_VERSION == "0.7.7"
     root = Path(__file__).resolve().parents[1]
-    assert 'version = "0.7.6"' in (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "0.7.7"' in (root / "pyproject.toml").read_text(encoding="utf-8")
 
 
 # ─────────────────────────────────────────────── 审计修复：acked 本地副本不截断新收据

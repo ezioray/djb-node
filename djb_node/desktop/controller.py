@@ -2463,7 +2463,10 @@ class DesktopController:
             return self._binding_recovery_failed(str(payload.get("error") or "云端暂不可用"))
         self.binding_recovery = ""
         self.binding_recovery_reason = ""
-        self.request_refresh(("account",))
+        # RM-090 D1：recover 成功后必须**连 status 域一起刷**。只刷 account 时，快照里
+        # status.reason 仍是 credential_invalid → `_binding_key_invalid()` 永真 →
+        # 下一次点「手输绑定码/在浏览器确认绑定」又被打回 auth --recover（真机 5 连）。
+        self.request_refresh(("account", "status"))
         return ActionResult(BIND_RECOVER_SUCCESS_TEXT, effect="refresh")
 
     def _binding_recovery_failed(self, reason: Any) -> ActionResult:

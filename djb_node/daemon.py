@@ -972,6 +972,14 @@ class Daemon:
             if provider_key != self.factory.provider_key:
                 self.factory = ReceiptFactory(provider_key, clock=self._now)
                 applied.append("credentials:signing_key")
+            if "credentials:client_key" in applied:
+                # RM-090 D1：凭据被 CLI 改写（auth --recover/--pair/--set-key）后，旧的
+                # 失败计数与心跳退避必须清零。否则密钥已经换新，daemon 也要等退避到点
+                # 才会重新心跳（真机实测 14 分钟），状态一直停在 paused(credential_invalid)，
+                # 界面下一次点击又会被 `_binding_key_invalid()` 打回 auth --recover。
+                self._consecutive_failures = 0
+                self._forbidden_failures = 0
+                self._next_heartbeat_at = self._now()
         except Exception as exc:                           # pragma: no cover - 防御
             notes.append("凭据刷新失败：" + (str(exc) or type(exc).__name__))
         return applied
