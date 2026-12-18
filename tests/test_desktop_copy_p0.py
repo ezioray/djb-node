@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -225,6 +226,11 @@ def test_tray_sink_uses_human_words_when_control_is_disabled(tmp_path, monkeypat
     """
     monkeypatch.setenv("DJB_HOME", str(tmp_path))          # 空 HOME：没有控制开关配置
     monkeypatch.setattr(sys, "platform", "linux")          # 走控制开关判定，不是 Windows 短路
+    # 0.7.8（#1）：client.tray.control.enabled 默认改 True → 这里要测「开关关着」的文案，
+    # 必须显式在 config.json 里关掉（以前空 HOME 就等于关，现在不等了）。
+    (tmp_path / "config.json").write_text(
+        json.dumps({"feature_flags": {"client.tray.control.enabled": False}}),
+        encoding="utf-8")
 
     from djb_node.tray import app as tray_app
     from djb_node.tray.model import TrayAction, TrayIntent
@@ -240,6 +246,25 @@ def test_tray_sink_uses_human_words_when_control_is_disabled(tmp_path, monkeypat
     assert "下一步" in body                   # 说清接下来做什么
     assert "服务状态一个字都没改" in body      # 不让客户以为已经生效
     assert "djb pause" not in body, "CLI 不许再当唯一指引"
+
+
+def test_tray_sink_control_default_on_asks_confirm_first(tmp_path, monkeypatch):
+    """0.7.8（#1）：开关默认开后，空 HOME 也走确认路径（不是直接「未执行」兜底）。"""
+    monkeypatch.setenv("DJB_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    from djb_node.config import Paths, load_config, resolve_home
+    from djb_node.tray import app as tray_app
+    from djb_node.tray.actions import control_enabled
+    from djb_node.tray.model import TrayAction, TrayIntent
+
+    assert control_enabled(load_config(Paths(resolve_home()))) is True
+    backend = _FakeBackend()
+    sink = tray_app.desktop_intent_sink(backend, refresh=lambda: None)
+    sink(TrayIntent(TrayAction.PAUSE, command=("djb", "pause"), description="暂停接单（受控）"))
+    title, body = backend.feedback[-1]
+    assert title == "本机控制回读"
+    assert body == "已取消；未执行。"            # _FakeBackend.confirm_control 恒 False
 
 
 def test_onboarding_bound_flag_uses_the_same_single_source():
