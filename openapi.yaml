@@ -2,8 +2,8 @@ openapi: 3.1.0
 jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
 info:
   title: DJB Protocol API
-  version: 1.22.0
-  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.21.0 三价报价与缓存 token + 1.22.0 CR-20261212 后台十个只读端点（覆盖 M01–M14、M16–M18）
+  version: 1.23.0
+  summary: W1 冻结 + M16 审计链 + W2/W3 契约面 + S4 TokenRouter 加性字段 + R13 分级折扣端点 + 1.21.0 三价报价与缓存 token + 1.22.0 CR-20261212 后台十个只读端点 + 1.23.0 设备绑定一键确认链接（verification_uri_complete，加性）
   description: "DJB 联脑的对外可观测契约。spec 是唯一真相源：客户端 SDK、云端路由与校验、\n契约测试、文档站都从本文件生成或对照，任何一方不得绕过 spec 自行定义。\n\n- 命名空间：`/v1/*` 为 OpenAI\
     \ 兼容网关面；`/api/v1/*` 为控制面（节点/用方/协议/后台）。\n- 可用性：`x-djb-availability` 标记「不是所有部署都提供」的面；`m03` = 仅 M03 网关装配\n  （`DJB_GATEWAY_M03=1`）时挂载，默认部署返回\
     \ 404，客户端应按「端点不存在」降级。\n- 版本：URL 中的 `v1` 是**协议 MAJOR**，冻结；新 MAJOR 走新前缀（`/v2`、`/api/v2`）\n  并与旧前缀并存一个弃用周期，不得在旧前缀内做破坏性变更。\n\
@@ -13180,6 +13180,7 @@ paths:
                   device_code: {type: string, description: 仅本次可见}
                   user_code: {type: string, pattern: "^[A-Z2-9]{8}$"}
                   verify_url: {type: string, description: 门户确认页**绝对地址**（默认 `https://tkbank.ai/activate`；部署可用 `DJB_ACTIVATE_URL` 覆盖）}
+                  verification_uri_complete: {type: string, description: "1.23.0 加性：已带 `user_code` 的一键确认链接（`<verify_url>?user_code=…`）；旧客户端可忽略，仍用 verify_url + 手输/短码"}
                   expires_in: {type: integer, description: 秒}
                   node_id: {type: string, description: 1.17.1 加性：仅建码时带了 `node_id` 才出现；confirm 批准只认这个节点}
                   state: {type: string, description: 1.17.1 加性：与响应里的 `status` 同值；建码后恒为 `pending`}
@@ -26834,4 +26835,3 @@ components:
         effective_at: {type: [string, "null"], format: date-time}
         reason: {type: string, description: 回退/生效原因（人话，可直接展示）}
       additionalProperties: true
-
