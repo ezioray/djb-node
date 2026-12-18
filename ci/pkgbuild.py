@@ -509,7 +509,10 @@ def build_machine_room_offline(plan: Plan) -> dict:
 def build_windows_assets(plan: Plan) -> dict:
     """Windows 通道的**载体**（不是 exe）：config.json + start-windows.bat + VERSION.txt +
     README-WINDOWS.txt。win-build.py 在 4070 上产出 exe 后，把这几个文件并进 zip 即可
-    （补丁见 reports/RC8-DEV/client-031/WINDOWS-SIGNING-BLOCKER.md §5）。"""
+    （补丁见 reports/RC8-DEV/client-031/WINDOWS-SIGNING-BLOCKER.md §5）。
+
+    0.7.8 / #1：zip 里只有一个 ``TokenBank.exe``（窗口程序），命令行走 ``--cli``（同入口
+    参数分发）；``start-windows.bat`` 随之改叫 ``TokenBank.exe --cli ...``。"""
     root = plan.out / plan.stem
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.json").write_text(json.dumps({
@@ -529,9 +532,10 @@ def build_windows_assets(plan: Plan) -> dict:
         "rem 0.3.1（RC8.3-C）：更新源显式写出，不靠默认值\r\n"
         "set \"DJB_UPDATE_SOURCE=" + plan.update_source + "\"\r\n"
         "set \"DJB_EDITION=" + plan.edition + "\"\r\n"
-        "djb-node.exe init --preset 省心 --edition %DJB_EDITION% "
+        "rem 0.7.8（#1）：只有一个 TokenBank.exe（窗口程序）；命令行 = 同入口 + --cli\r\n"
+        "TokenBank.exe --cli init --preset 省心 --edition %DJB_EDITION% "
         "--update-source %DJB_UPDATE_SOURCE%\r\n"
-        "djb-node.exe env\r\n"
+        "TokenBank.exe --cli env\r\n"
     )
     (root / "start-windows.bat").write_text(bat, encoding="utf-8")
     (root / "VERSION.txt").write_text(

@@ -17,10 +17,14 @@ Linux CI 有 xvfb，能跑投影和窗口测试，但**抓不到 Windows Tk 的�
 
 * ``--mode inproc``（默认，venv 里跑）：进程内建窗口 → 断言主窗口存在且标题对 → 断言 a11y
   provider 真的挂上且 ``accChildCount>0`` → 依次切 13 个视图 → 逐个开/关弹窗 → 写 JSON。
-* ``--mode exe --exe <djb-desktop.exe>``（冻结包）：起进程 → **按标题找窗口**（Tk 窗口属于
+* ``--mode exe --exe <TokenBank.exe>``（冻结包）：起进程 → **按标题找窗口**（Tk 窗口属于
   python 子进程，按启动 pid 找不到）→ ``SetForegroundWindow`` 抢前台 → **13 个视图快捷键**
   （Ctrl+1..9 + Ctrl+Shift+1..4）逐个按 → 每按一次都**跨进程读 oleacc**，断言根节点第一个
   孩子的名字真的跟着变（只听按键发出去不算切页）→ 结束断言「进程活着 **且** 窗口还在」。
+* ``--mode cli --exe <TokenBank.exe>``（0.7.8 / #1 单 exe）：**无窗口**，只证明同一颗
+  exe 的两条 CLI 分发路径真的能跑——``TokenBank.exe --cli --version`` 与
+  ``TokenBank.exe -m djb_node --version``（后者是 ``datasource.cli_command()`` 在没有
+  兄弟 ``djb-node.exe`` 时的回落路径）→ 退出码 0 + stdout 非空。
 
 自测（证明脚本会红）
 ====================
@@ -33,7 +37,8 @@ Linux CI 有 xvfb，能跑投影和窗口测试，但**抓不到 Windows Tk 的�
 ====
 
     python tools/win_smoke.py --out win_smoke_0.3.9.json
-    python tools/win_smoke.py --mode exe --exe dist/djb-desktop.exe --out smoke.json
+    python tools/win_smoke.py --mode exe --exe dist/TokenBank.exe --out smoke.json
+    python tools/win_smoke.py --mode cli --exe dist/TokenBank.exe --out smoke-cli.json
 """
 from __future__ import annotations
 
@@ -354,6 +359,32 @@ def smoke_exe(exe: Path, out: Path, timeout: float = 40.0, self_test_fail: bool 
     return 0 if ok_all else 1
 
 
+def smoke_cli(exe: Path, out: Path, timeout: float = 30.0) -> int:
+    """0.7.8 / #1：单 exe 的 CLI 分发路径（``--cli`` / ``-m djb_node``）必须真能跑。
+
+    桌面 GUI（无参数）由 ``--mode exe`` 覆盖；这里只测命令行两条入口。窗口程序
+    写 stdout 需要父进程用管道抓（这里 ``capture_output=True`` 就是管道）。
+    """
+    ok_all = True
+    for label, argv in (("cli-flag", ["--cli", "--version"]),
+                        ("djb-node-module", ["-m", "djb_node", "--version"])):
+        try:
+            proc = subprocess.run([str(exe), *argv], cwd=str(exe.parent),
+                                  capture_output=True, text=True, timeout=timeout)
+            text = (proc.stdout or "").strip()
+            detail = "exit=%s stdout=%r stderr=%r" % (
+                proc.returncode, text[:120], (proc.stderr or "").strip()[:120])
+            ok_all &= run_step(label, lambda ok=bool(proc.returncode == 0 and text),
+                               detail=detail: (ok, detail))
+        except Exception as exc:                     # noqa: BLE001 - 超时 / 找不到 exe
+            ok_all &= run_step(label, lambda exc=exc: (
+                False, type(exc).__name__ + ": " + str(exc)[:120]))
+    payload = _payload(out, "cli", ok_all)
+    payload["exe"] = str(exe)
+    _write(out, payload)
+    return 0 if ok_all else 1
+
+
 def _payload(out: Path, mode: str, ok: bool) -> dict:
     return {"mode": mode, "ok": bool(ok), "platform": sys.platform,
             "python": sys.version.split()[0], "as_of": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -368,8 +399,9 @@ def _write(out: Path, payload: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Windows 启动冒烟（13 视图 + 弹窗）")
-    parser.add_argument("--mode", choices=("inproc", "exe"), default="inproc")
-    parser.add_argument("--exe", type=Path, help="冻结包里的 djb-desktop.exe")
+    parser.add_argument("--mode", choices=("inproc", "exe", "cli"), default="inproc")
+    parser.add_argument("--exe", type=Path,
+                        help="冻结包里的 TokenBank.exe（0.7.8 起单 exe；旧 djb-desktop.exe 同参数）")
     parser.add_argument("--out", type=Path, help="结果 JSON（默认 win_smoke_<版本>.json）")
     parser.add_argument("--views", nargs="*", help="只跑这些视图（默认 13 个全跑）")
     parser.add_argument("--exe-args", nargs="*", default=[],
@@ -388,6 +420,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--mode exe 需要 --exe")
         return smoke_exe(args.exe, out, self_test_fail=args.self_test_fail,
                          exe_args=list(args.exe_args or []))
+    if args.mode == "cli":
+        if not args.exe:
+            parser.error("--mode cli 需要 --exe")
+        return smoke_cli(args.exe, out)
     return smoke_inproc(out, args.views or [], self_test_fail=args.self_test_fail)
 
 
