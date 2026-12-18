@@ -35,6 +35,22 @@ DEFAULT_ON_APPROVED: dict[str, str] = {
         " reports/ROUND3-20261109/client/win-probe.json）。三字段：owner=client-seat /"
         " expire_at=2027-06-30T00:00:00+08:00（2026-11-09 复核续期，原 2026-12-15） / rollback_rule=djb flags --disable 或"
         " DJB_FLAG_CLIENT_PROBE_PERIODIC_ENABLED=false 或 revert ⇒ 仍是真开关",
+    "client.startup_skeleton":
+        "CHG-20261219-02 §17.1（owner 2026-12-19 01:52「按照推荐」；DEC-20261219-0152）："
+        "0.7.8 起默认开（原 False，到期 2026-12-31）→ 到期续 2027-03-31。三字段：owner=ezio /"
+        " expire_at=2027-03-31 / rollback_rule=置 false 即回首屏不画骨架（0.5.10 行为，仍是真开关）",
+    "client.snapshot_cache":
+        "CHG-20261219-02 §17.1（同上）：0.7.8 起默认开（原 False，到期 2026-12-31）→"
+        " 到期续 2027-03-31。三字段：owner=ezio / expire_at=2027-03-31 / rollback_rule=置 false"
+        " 即回启动不读不写快照缓存（仍是真开关）",
+    "client.pricing_sync.enabled":
+        "CHG-20261219-02 §17.1 / 图 01·05（owner 2026-12-19 01:52「按照推荐」）：0.7.8 起默认开"
+        " → 云端建议价显示才有数据（#5）。三字段：owner=client-seat / expire_at=2027-06-30 /"
+        " rollback_rule=关闭后停拉取、保留本机已缓存建议价（不清 kv）（仍是真开关）",
+    "client.tray.control.enabled":
+        "CHG-20261219-02 §17.1 / 图 10（owner 2026-12-19 01:52「按照推荐」）：0.7.8 起默认开"
+        " → 「暂停接单」主路径直接可点（#10）。三字段：owner=client-seat / expire_at=2027-06-30 /"
+        " rollback_rule=关闭后托盘暂停/恢复退回命令指南（仍是真开关）",
     "client.tokenplan_ui_v2":
         "REL-20261218-RM-088（0.7.6 Token Plan 五步向导 UI 更新）：owner ezio 2026-12-18 "
         "01:09/01:19 更正定稿 + 01:33 开窗授权（reports/OPEN-WINDOW-REPAIR-20261217/"

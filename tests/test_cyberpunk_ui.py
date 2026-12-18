@@ -206,14 +206,15 @@ def test_theme_control_boundary_contrast():
 
 
 def test_control_flag_canonical_default_and_expiry():
+    """0.7.8（CHG-20261219-02 §17.1 / 图 10）：owner 01:52 批准默认开（原 False）。"""
     spec = facts.FEATURE_FLAGS[FLAG]
-    assert spec["default"] is False
+    assert spec["default"] is True
     assert all(spec[key] for key in ("owner", "expire_at", "rollback_rule"))
     config = ClientConfig()
-    assert not control_enabled(config, today=date(2026, 10, 31))
-    config.extra = {"feature_flags": {FLAG: True}}
-    assert control_enabled(config, today=date(2026, 10, 31))
-    assert not control_enabled(config, today=date(2027, 1, 1))
+    assert control_enabled(config, today=date(2026, 12, 19))
+    config.extra = {"feature_flags": {FLAG: False}}
+    assert not control_enabled(config, today=date(2026, 12, 19))
+    assert not control_enabled(ClientConfig(), today=date(2027, 7, 1))
 
 
 def test_disabled_cancelled_and_unsupported_controls_never_call():

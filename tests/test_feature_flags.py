@@ -41,9 +41,9 @@ EXPIRE_OVERRIDES = {facts.PLAN_GROUPS_FLAG: "2027-06-30",
                     # TOKENPLAN v1（2026-12-11 R3；0.7.6 起 ui_v2 默认开）：两条一起到 2027-03-31
                     facts.TOKENPLAN_UI_FLAG: "2027-03-31",
                     facts.PRICE_VECTOR_FLAG: "2027-03-31",
-                    # R2.4 桌面壳层（node-dev，2026-11-24）：骨架/缓存先跑到年底复核
-                    facts.STARTUP_SKELETON_FLAG: "2026-12-31",
-                    facts.SNAPSHOT_CACHE_FLAG: "2026-12-31"}
+                    # R2.4 桌面壳层（node-dev，2026-11-24；0.7.8 续期到 2027-03-31）：骨架/缓存
+                    facts.STARTUP_SKELETON_FLAG: "2027-03-31",
+                    facts.SNAPSHOT_CACHE_FLAG: "2027-03-31"}
 
 
 def test_every_flag_has_three_fields_and_default_off():
@@ -253,7 +253,8 @@ def test_desktop_flags_come_from_the_registry():
     for name in (client_flags.SKELETON_FLAG, client_flags.CACHE_FLAG):
         spec = facts.FEATURE_FLAGS[name]
         read = client_flags.CLIENT_FLAGS[name]
-        assert read.default is spec["default"] is False
+        # 0.7.8（CHG-20261219-02 §17.1）：两个壳层开关默认开（owner 01:52 批准）
+        assert read.default is spec["default"] is True
         for field_name in ("owner", "expire_at", "rollback_rule", "description"):
             assert getattr(read, field_name) == spec[field_name], name + "." + field_name
         assert client_flags.describe()
@@ -263,15 +264,17 @@ def test_desktop_flags_come_from_the_registry():
 
 
 def test_desktop_flags_follow_config_env_and_expiry():
-    """求值口径与全队一致：默认关、配置可开、环境变量可压、到期强制关、未登记一律关。"""
+    """求值口径与全队一致：0.7.8 起默认开、配置可关、到期强制关、未登记一律关。"""
     from djb_node.desktop import client_flags
 
-    assert client_flags.enabled(client_flags.SKELETON_FLAG, config=ClientConfig()) is False
+    assert client_flags.enabled(client_flags.SKELETON_FLAG, config=ClientConfig()) is True
+    off = make_config(feature_flags={client_flags.CACHE_FLAG: False})
+    assert client_flags.enabled(client_flags.CACHE_FLAG, config=off) is False
     on = make_config(feature_flags={client_flags.CACHE_FLAG: True})
     assert client_flags.enabled(client_flags.CACHE_FLAG, config=on) is True
     assert client_flags.enabled(client_flags.CACHE_FLAG, config=on,
-                                today=date(2026, 12, 31)) is True      # 到期当日仍有效
+                                today=date(2027, 3, 31)) is True      # 到期当日仍有效
     assert client_flags.enabled(client_flags.CACHE_FLAG, config=on,
-                                today=date(2027, 1, 1)) is False       # 次日强制关
+                                today=date(2027, 4, 1)) is False      # 次日强制关
     assert client_flags.enabled("client.not.registered", config=on) is False
     assert client_flags.enabled("", config=on) is False

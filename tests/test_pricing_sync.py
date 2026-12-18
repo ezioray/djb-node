@@ -46,12 +46,19 @@ def _client(api, store=None, key="ck_test"):
                              _Credentials(key), api=api)
 
 
-def test_pricing_sync_flag_is_registered_and_default_off():
+def test_pricing_sync_flag_is_registered_and_default_on():
+    """0.7.8（CHG-20261219-02 §17.1 / 图 01·05）：owner 01:52 批准默认开（原 False）。"""
+    from djb_node.config import ClientConfig
+
     spec = facts.FEATURE_FLAGS[facts.PRICING_SYNC_FLAG]
-    assert spec["default"] is False
+    assert spec["default"] is True
     for field in facts.FLAG_REQUIRED_FIELDS:
         assert spec.get(field) not in (None, ""), field
-    assert pricing_sync_enabled({}) is False
+    assert pricing_sync_enabled(ClientConfig()) is True
+    config = ClientConfig()
+    config.extra = {"feature_flags": {facts.PRICING_SYNC_FLAG: False}}
+    assert pricing_sync_enabled(config) is False
+    assert pricing_sync_enabled(None) is False
 
 
 def test_sync_caches_source_and_models():

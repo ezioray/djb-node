@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""客户端壳层特性开关（R2.4 S1/S3/S4）：**默认关闭 + 三字段齐全 + 到期强制关**。
+"""客户端壳层特性开关（R2.4 S1/S3/S4）：三字段齐全 + 到期强制关（0.7.8 起默认开）。
 
 唯一登记表
 ==========
@@ -49,9 +49,11 @@ class ClientFlag:
     description: str = ""
 
     def __post_init__(self) -> None:
-        # 默认关闭是**硬约束**（不是约定）：登记错了要在 import/单测时就炸，而不是上线才发现。
-        if self.default is not False:
-            raise ValueError("开关默认必须关闭：" + self.name)
+        # 0.7.8（CHG-20261219-02 §17.1）：owner 2026-12-19 01:52 批准骨架/缓存默认开——
+        # 形状检查只认 bool；「默认开必须逐条批准」由 tests/feature_flag_policy.
+        # DEFAULT_ON_APPROVED + tests/test_feature_flags.py 钉住。
+        if not isinstance(self.default, bool):
+            raise ValueError("开关 default 必须是 bool：" + self.name)
         if not (self.owner and self.expire_at and self.rollback_rule):
             raise ValueError("开关三字段不齐（owner/expire_at/rollback_rule）：" + self.name)
 

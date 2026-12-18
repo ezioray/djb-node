@@ -922,18 +922,21 @@ PRICE_VECTOR_FLAG = "client.price_vector"
 # （2026-11-24，CHG-20261123-R2-4）：原来的两份登记已合一，client_flags.py 只读本表。
 # 两条都是**纯界面/本机缓存**开关：不影响契约、不影响云端、不写账本。
 FEATURE_FLAGS["client.startup_skeleton"] = {
-    "default": False,
+    # 0.7.8（CHG-20261219-02 §17.1）：owner 2026-12-19 01:52「按照推荐」→ 默认开，
+    # 到期日续到 2027-03-31（原 2026-12-31）；三字段保持不变。
+    "default": True,
     "owner": "ezio",
-    "expire_at": "2026-12-31",
+    "expire_at": "2027-03-31",
     "rollback_rule": "置 false 即回旧行为：首屏不画骨架，直接等第一次快照（0.5.10 行为）",
     "description": "启动先出壳+骨架（首屏 ≤1.5s），数据到了再填内容（R2.4 S1）",
 }
 STARTUP_SKELETON_FLAG = "client.startup_skeleton"
 
 FEATURE_FLAGS["client.snapshot_cache"] = {
-    "default": False,
+    # 0.7.8（CHG-20261219-02 §17.1）：默认开 + 到期日续到 2027-03-31（原 2026-12-31）。
+    "default": True,
     "owner": "ezio",
-    "expire_at": "2026-12-31",
+    "expire_at": "2027-03-31",
     "rollback_rule": "置 false 即回旧行为：启动不读/不写快照缓存，每次启动都实时取数",
     "description": "启动用上次快照缓存先画（零网络首屏），随后后台刷新替换（R2.4 S3/S4）",
 }
@@ -1114,7 +1117,8 @@ MODEL_SYNC_FLAG = "client.model_sync.enabled"
 # 口径：供方接入页要显示“云端建议价/来源”，由 daemon 拉取 414 同形 payload 并缓存到本机；
 # 桌面只读本机缓存（不发网络）。失败保留旧缓存，不影响接单。
 FEATURE_FLAGS["client.pricing_sync.enabled"] = {
-    "default": False,
+    # 0.7.8（CHG-20261219-02 §17.1 / 图 01·05）：默认开 → 云端建议价才显示（#5）。
+    "default": True,
     "owner": "client-seat",
     "expire_at": "2027-06-30",
     "rollback_rule": "关闭后停拉取、保留本机已缓存建议价（不清 kv）",
@@ -1223,7 +1227,8 @@ NOTIFICATIONS_ACTIONS: tuple[str, ...] = ("read", "ack")
 
 # UI-NODE: local tray control is opt-in; expiry enforced at every action boundary.
 FEATURE_FLAGS["client.tray.control.enabled"] = {
-    "default": False,
+    # 0.7.8（CHG-20261219-02 §17.1 / 图 10）：默认开 → 「暂停接单」主路径直接可点（#10）。
+    "default": True,
     "owner": "client-seat",
     "expire_at": "2027-06-30",
     "rollback_rule": "关闭后托盘暂停/恢复退回命令指南；不改变 daemon 状态，不写离线偏好",

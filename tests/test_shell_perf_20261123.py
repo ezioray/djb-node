@@ -41,23 +41,27 @@ def _enabled(name: str, monkeypatch, value: str | None) -> bool:
 
 
 # ── 开关本身：三字段 / 默认关 / 环境变量可压过 / 到期强制关
-def test_flags_are_registered_with_three_fields_and_off_by_default():
+def test_flags_are_registered_with_three_fields_and_on_by_default():
+    """0.7.8（CHG-20261219-02 §17.1）：owner 2026-12-19 01:52 批准两开关默认开 + 续期。"""
     for name in (FLAG, CACHE_FLAG):
         spec = client_flags.CLIENT_FLAGS[name]
-        assert spec.default is False
+        assert spec.default is True
         assert spec.owner and spec.expire_at and spec.rollback_rule
-    assert client_flags.enabled(FLAG) is False
+        assert spec.expire_at == "2027-03-31"
+    assert client_flags.enabled(FLAG) is True
     assert client_flags.enabled("client.never.registered") is False
 
 
 def test_flag_can_be_flipped_by_env_and_expires(monkeypatch):
     from datetime import date
 
+    assert _enabled(FLAG, monkeypatch, "false") is False          # 置 false 回旧行为
+    monkeypatch.delenv("DJB_FLAG_CLIENT_STARTUP_SKELETON")
     assert _enabled(FLAG, monkeypatch, "true") is True
     monkeypatch.delenv("DJB_FLAG_CLIENT_STARTUP_SKELETON")
-    # 到期日次日起强制关（expire_at=2026-12-31）
-    assert client_flags.enabled(FLAG, today=date(2026, 12, 31)) is False   # 当日仍算未开（默认关）
-    assert client_flags.enabled(FLAG, today=date(2027, 1, 1)) is False     # 到期后一律关
+    # 到期日次日起强制关（expire_at=2027-03-31）
+    assert client_flags.enabled(FLAG, today=date(2027, 3, 31)) is True     # 到期当日仍有效
+    assert client_flags.enabled(FLAG, today=date(2027, 4, 1)) is False     # 到期后一律关
 
 
 # ── 开/关都能启动 + 首屏计时
